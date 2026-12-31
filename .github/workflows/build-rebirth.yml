@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   apk:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
