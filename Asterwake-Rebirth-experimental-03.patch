@@ -1,0 +1,1626 @@
+--- a/versions.h
++++ b/versions.h
+@@ -4,10 +4,10 @@
+ #pragma once
+ 
+ // The translated shaders. Raise it when a shader's library entry changes. Games then make their shaders again and meanwhile play the ones they have.
+-#define DM_SHADERS_VERSION "70d74679d1a9"
++#define DM_SHADERS_VERSION "202612310002"
+ // What the renderer reads of a shader library (dmsh_abi.h, dmsh_abi_vk.h). Raise it, and DM_SHADERS_VERSION with it, when an older library must not be played any more.
+-#define DM_LIBRARY_VERSION "d6172bd66067"
++#define DM_LIBRARY_VERSION "202612310002"
+ // The rewritten game code (prepare/rewrite/patch_nso.py and what it uses). Games then rewrite their code again, which takes minutes. The shaders stay.
+ #define DM_CODE_VERSION "202612300001"
+ // What preparation finds out about a game by itself (prepare/pack/android_profile.py). Games are then surveyed again at their next preparation.
+-#define DM_SURVEY_VERSION "202612300001"
++#define DM_SURVEY_VERSION "202612310001"
+--- /dev/null
++++ b/docs/agents/rebirth-experimental.md
+@@ -0,0 +1,11 @@
++# Rebirth experimental Android shader preparation
++
++Baseline: S23 Ultra / Adreno 740, Asterwake 2.0.5, executable identifier prefix 12cca0469530607a. Sector 0 loads but black materials and blocked movement were reported. Runtime logged 903 failed shader conversions, 22 explicitly missing shader keys, an overflowing 8,192-entry GPU address table, and failed sparse buffer bindings.
++
++The nxnative reference at 4d11b5779674f0b91b516bfa3f6f345d4ac189cc uses a different NVN2 shader archive frequency table for Rebirth, Unreal 4.26.1. The generated profile now selects that table only for matching full main, subsdk2 and sdk build identifiers. The profile's normal module and memory survey remains in use; no curated profile with missing shader tables is registered. The survey revision changes so existing generated profiles are reconsidered. Preserve UE5 numbering and ray handling for other profiles.
++
++Phase 2: the runtime log explicitly reported capacity 8191 usable rows and 7166 placed segments (only 1025 rows left for sparse aliases). The experimental table now holds 16384 rows including the empty row; all shader lookup paths, tag checks, sink alignment, and the write bitmap share the new capacity. Both shader and library versions are changed; old shaders must not be reused with the revised table. Test coverage includes 9000 disjoint virtual runs through the real host map producer, overflow with 17000 runs, and all 16383 usable entries through a CPU model of the shader lookup. The exact number of rows Rebirth needs is still unknown.
++
++Phase 3: the supplied log repeatedly reports ID 4104, 10,485,760 elements, NVN 0xB (R32UI), 41,943,040 bytes, not bound as a sampled image. nxnative's Rebirth note identifies disjoint sparse-pool ranges of MassiveEnvironment's geometry buffers. Instead of requiring a single Vulkan buffer for the entire sampled image, the host plans the mapped runs with their logical offsets, clears genuinely unmapped portions and issues per-run GPU buffer-to-image copies. It keeps the ordinary one-run path, tracks writes through physical aliases, and checks the sparse/placed generations. A mapped page without a placed Vulkan buffer is still an error, not a hole. The 40 MiB synthetic planner and fake-device sampled-image replay tests cover holes, disjoint runs, row edges, remapping, alias writes and cache eviction. A copy whose pieces split a texel is rejected; the logged four-byte format has aligned page boundaries. This phase does not yet implement split writable storage texel buffers or a gathered native VkBufferView.
++
++Open: actual preparation, Vulkan rendering, direct sparse texel buffer views, movement and 540p/720p internal rendering. No Android APK or phone test has been performed. SPIR-V validation and interpreter tests need glslangValidator and spirv-val; native translator compilation needs .NET.
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -821,6 +821,7 @@
+ - `texture type mismatch: shader declares 2, texture is 9`; the slot read 0. → [Buffer textures read by 1D integer fetches (row wrap)](../reference/rendering.md#buffer-textures-read-by-1d-integer-fetches-row-wrap)
+ - none of its own seen here. Pull request #984 reports GPU hangs from huge light counts on its build of the same game. → [Integer buffer textures read through float slots](../reference/rendering.md#integer-buffer-textures-read-through-float-slots)
+ - a 3D scene that stays black or loses whole objects on Android while its UI draws; log lines `texture buffers are not images yet`, `texel buffers are not on Vulkan yet (shader … binding …): bound as null`. → [Buffer textures on Android](../reference/rendering.md#buffer-textures-on-android)
++- (Android) `buffer texture ID … its … bytes are not in placed guest memory, it is not bound as a sampled image` for a sparse buffer: a texture may span multiple placed runs or genuine holes. → [Experimental sampled buffer textures across sparse runs](../reference/rendering.md#experimental-sampled-buffer-textures-across-sparse-runs)
+ - (Android) a scene falls to 1 to 3 fps while the GPU is not the limit: the `vk-replay` thread is busy, and `logs perf on` shows `images+pass+key` at over 100 us a draw in the `pace cost` lines, with several thousand copies and passes a frame (Orbitals' first area: 1.4 us a draw before it, 138 us in it; copies 334 to 6,905 and passes 797 to 6,688 a frame). → [More buffer textures read as images in a frame than the list kept (Android)](../reference/rendering.md#more-buffer-textures-read-as-images-in-a-frame-than-the-list-kept-android)
+ - torn digits and a background in blue steps (Rhythm Heaven Groove's latency calibration). → [Automatic block height truncates](../reference/rendering.md#automatic-block-height-truncates)
+ - magenta (the ASTC error colour) on streamed textures in a sparse pool (all-zero blocks). → [Sparse textures laid out in 64 KB tiles](../reference/rendering.md#sparse-textures-laid-out-in-64-kb-tiles)
+@@ -1137,6 +1138,7 @@
+ - the 3D scene black, only particles and the HUD drawn. → [Deferred texture binds read at execution](../reference/shaders.md#deferred-texture-binds-read-at-execution)
+ - bindless handles read from a uniform buffer name the wrong texture when the game writes them earlier in the same submission. → [Handles in uniform buffers written earlier in the same submission](../reference/shaders.md#handles-in-uniform-buffers-written-earlier-in-the-same-submission)
+ - a storage buffer reported with `cb_slot` 3, which had no NVN slot. → [Storage buffer addresses in the game's own uniform buffer](../reference/shaders.md#storage-buffer-addresses-in-the-games-own-uniform-buffer)
++- (Android) `more virtual page runs than raw global memory's table holds`: the host drops mapped runs; shader pointers into them see no pool. → [Experimental larger raw global memory table](../reference/shaders.md#experimental-larger-raw-global-memory-table)
+ - whatever a shader writes through a pointer it read from memory never happens. The build summary counted `Failed to find storage buffer for global memory operation "Store"`. In Donkey Kong Bananza the tunnel's walls and floor were black and only the loose rocks drew. → [Global memory at an address loaded from memory](../reference/shaders.md#global-memory-at-an-address-loaded-from-memory)
+ - (Android, Vulkan on Turnip) Android's Low Memory Killer kills the game process (`dev.nxnative.android:game`, `reason=3 LOW_MEMORY, rss=7.5GB`) while compiling a compute shader during the opening AV1 movie (frame 79), before the first frame presents. → [Global memory helper explosion under Turnip inlining](../reference/shaders.md#global-memory-helper-explosion-under-turnip-inlining)
+ - (Android) Donkey Kong Bananza's tunnel terrain black: on Qualcomm's driver the walls and the dirt mounds, on Turnip some mounds; loose rocks, Donkey Kong and props draw. No `[RED]` line, no failed pipeline. A library built with `promote_locals` off draws it. → [Raw global memory helpers that searched only the first 64 pools](../reference/shaders.md#raw-global-memory-helpers-that-searched-only-the-first-64-pools)
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -1659,3 +1659,8 @@
+ - **Resume:** each lookup mode has its own fragment IDs. The pass asks the driver which old parts still work and gives matching parts a new name without copying their data. Play keeps the original settings until the replacements are ready. A checkpoint records each part's ID and checksum so a lost write cannot make a previous version look current.
+ - **Check:** `prepare/tests/test_vk_gmem_pages.py` covers ordered reads, sparse boundaries, address carries, loops and unsupported helpers. `t_android_partforms` checks play during a paused upgrade, the size and free space limits, a truncated index and reuse after completion.
+ - **Found on:** Resident Evil Requiem.
++
++
++### Experimental larger raw global memory table
++
++Rebirth's Android log reported over-capacity (8191 usable rows, 7166 placed segments). The remaining 1025 rows were insufficient for sparse page runs; dropped entries cause pointers into them to read zero or use the sink. The experimental host increases the table to 16384 entries (512 KiB per table), with 14 index bits, 14 search steps, a 16 KiB-aligned sink and an updated write bitmap. The smaller tag range means hints only cover addresses below 512 GiB; the full search still covers higher addresses. C, the C# translator, the Python-generated lookup paths and C runtime SPIR-V optimizers must agree. The shader and library compatibility versions change together. The exact number of rows the game needs and its actual graphics benefit are open until a phone test; this does not repair missing shaders or sparse texture buffer binding.
+--- a/docs/reference/rendering.md
++++ b/docs/reference/rendering.md
+@@ -1922,3 +1922,8 @@
+ - **Cause:** the CPU view of a handle table can lag behind earlier GPU writes. Recording the dispatch's own output ranges before reading its inputs can also hide the last valid handle.
+ - **Fix:** prefetch compute texture handles in command order before tracking output writes. Include pending writes to the backing memory and do not reuse the CPU value when the latest word cannot be resolved.
+ - **Found on:** [Kirby Air Riders](../../titles/040077201BE50000/README.md). Replay tests cover stale handles. The visible effect on the course still needs verification.
++
++
++### Experimental sampled buffer textures across sparse runs
++
++Rebirth's Android log named R32UI buffer texture 4104 (10,485,760 elements; 40 MiB), repeatedly failing to bind as a sampled image. The sampled-image refresh previously accepted only a contiguous placed Vulkan buffer. A sparse virtual range can instead have disjoint source buffers and unmapped holes. The new copy planner records each mapped physical run and its logical offset, and uses a bounded set of Vulkan buffer-to-image regions per run. Genuine holes are cleared before copies; mapped but unplaced storage is not treated as a hole. Aliased writes and mapping generation changes invalidate the cache. This retains the same contiguous fast path without an extra full-sized staging buffer. Verified in a CPU planner fixture and fake-device replay; device performance and geometry correctness are not yet known. Direct native texel-buffer views, writable storage views, and split-texel formats are not handled by this experimental change.
+--- a/prepare/pack/android_profile.py
++++ b/prepare/pack/android_profile.py
+@@ -65,6 +65,20 @@
+ 
+ 
+ SHADER_KEY_SKIP = '0x770+0x78'   # generic_profile.c accepts this range only
++
++
++def shader_format_rows(app, ids):
++    # Rebirth 1.0.3: verified by the nxnative profile at 4d11b5779674.
++    # The full 16-byte build IDs, not a title name or log's abbreviated ID,
++    # select the alternate Unreal archive numbering.
++    if app == 0x04008BE0262BC000 and all(ids.get(m) == bid for m, bid in {
++        'main': '12cca0469530607afe3c01584f405118',
++        'subsdk2': '8e9e9f32249edaf6b703613ed15e2992',
++        'sdk': '31945f745022d0232d2562252641b3d3',
++    }.items()):
++        return ['shader_ue_frequency\tue4_mesh']
++    return []
++
+ 
+ 
+ @functools.cache
+@@ -178,7 +192,7 @@
+         staged = Path(temp) / path.name
+         staged.mkdir()
+         pg.write_provisional(staged, app, dict(F=facts, survey='Android', name=name, version=f'v{version}', display=display), keys,
+-                             ['provisional\t1', *key_skip, *(['split_index\t' + header.hex()] if split_index is not None else []), f'survey_key\t{key}', f'survey_revision\t{version_key}', f'graphics\t{api}', f'graphics_imports\t{api}', *[f'source_build\t{m}={i}' for m, i in ids.items()]])
++                             ['provisional\t1', *shader_format_rows(app, ids), *key_skip, *(['split_index\t' + header.hex()] if split_index is not None else []), f'survey_key\t{key}', f'survey_revision\t{version_key}', f'graphics\t{api}', f'graphics_imports\t{api}', *[f'source_build\t{m}={i}' for m, i in ids.items()]])
+         verified(staged)
+         if lost: staged = kept_split(path, staged, Path(temp) / 'kept' / path.name)
+         gamedump.settle()
+--- a/prepare/shaders/scan_cache.py
++++ b/prepare/shaders/scan_cache.py
+@@ -185,6 +185,7 @@
+     """One name for each job, from the job and its file's identity (scan_digest's): ScanCache tells by it a job an older version of these tools finished"""
+     kind = (split_config.GENERIC, os.environ.get('DM_SPLIT_NVN'), split_config.KEEP is not None and sorted(split_config.KEEP))   # what a result holds of a file
+     if split_config.PREPARE_SCAN and split_config.KEEP is None: kind += ('compact-code',)
++    if frequency := split_config.GAME.get('shader_ue_frequency', ''): kind += ('ue_frequency', frequency)
+     return [hashlib.blake2b(repr((kind, j, identities[j[0]])).encode('utf-8', 'surrogatepass'), digest_size=16).hexdigest() for j in jobs]
+ 
+ def scan_digest(argv, jobs, sources=None, identities=None):
+@@ -203,6 +204,8 @@
+             try: identities[path] = file_identity(path)
+             except FileNotFoundError: identities[path] = None
+         h.update(repr((j, identities[path])).encode())
++    if frequency := split_config.GAME.get('shader_ue_frequency', ''):
++        h.update(('\0ue_frequency\0' + frequency).encode())
+     if split_config.KEEP is not None: h.update(('\0keep\0' + ','.join(sorted(split_config.KEEP))).encode())   # DM_SPLIT_SELECTED: which shaders' code the results hold
+     for p in digest_sources() if sources is None else sources:
+         h.update(f'\0{os.path.basename(p)}\0'.encode())
+--- a/prepare/shaders/shader_unreal.py
++++ b/prepare/shaders/shader_unreal.py
+@@ -207,6 +207,16 @@
+ 
+ ZLIB_PEEK = 1024   # more than a deflate block's code tables take, so a real record shows its first bytes in it
+ UE_RAY = {6: 'ray generation', 7: 'ray miss', 8: 'ray hit group', 9: 'ray callable'}
++UE_SAGE_FREQ_UE5 = {0: 'vs', 1: 'ms', 2: 'ts', 3: 'ps', 4: 'gs', 5: 'cs'}
++UE_SAGE_FREQ_UE4_MESH = {0: 'vs', 1: 'ms', 2: 'ts', 3: 'hs', 4: 'ds', 5: 'ps', 6: 'gs', 7: 'cs'}
++
++
++def ue4_mesh_frequencies():
++    # Rebirth's UE4.26 NVN2 archive uses hull/domain slots before pixel/compute.
++    # Select from the curated profile, including streamed IoStore groups which
++    # might not individually contain evidence of both numbering schemes.
++    return split_config.GAME.get('shader_ue_frequency', '') == 'ue4_mesh'
++
+ 
+ def ue_unknown(fr, s):
+     """What a report needs to tell an unknown record's layout by: its frequency, size, first bytes and where its control sections are"""
+@@ -215,7 +225,7 @@
+ 
+ def ue_unknown_ray(where, fr, s):
+     # The table alone names a ray tracing shader (Unreal's frequencies 6 to 9). The host runs none, so one in a layout of its own is no gap in the scan.
+-    if fr not in UE_RAY: return False
++    if fr not in UE_RAY or ue4_mesh_frequencies() and fr in UE_SAGE_FREQ_UE4_MESH: return False
+     print(f'[RED] {where}: unsupported {UE_RAY[fr]} shader of an unknown layout, left out{ue_unknown(fr, s)}', flush=True)
+     return True
+ 
+@@ -224,6 +234,9 @@
+     # +0x56 are independent. Require both before leaving out an unsupported ray module
+     # (stage byte 8 in gfxshaderrt/*.bnsh). Its code need not start with a graphics SPH.
+     stage = ctl[0x56] if len(ctl) > 0x56 else None
++    if ue4_mesh_frequencies() and fr in UE_SAGE_FREQ_UE4_MESH:
++        if stage == 8: red(f'{where}: ray stage byte 8 disagrees with UE4 mesh frequency {fr}')
++        return False
+     if stage != 8 and fr not in UE_RAY: return False
+     if stage != 8 or fr not in UE_RAY: red(f'{where}: NVN2 stage byte {stage} disagrees with frequency {fr}')
+     if not code: red(f'{where}: empty NVN2 ray module')
+@@ -336,7 +349,7 @@
+                 if s is not None and (uepak.lslg(s) or uepak.sage_record(s)):
+                     decoded[at] = s
+                     break
+-                if s is not None and row[3] in UE_RAY: rays[at] = s; continue   # its layout does not matter (ue_unknown_ray), and proves nothing
++                if s is not None and row[3] in UE_RAY and not (ue4_mesh_frequencies() and row[3] in UE_SAGE_FREQ_UE4_MESH): rays[at] = s; continue   # its layout does not matter (ue_unknown_ray), and proves nothing
+                 if shader_file and s is not None and n < raw and (uepak.OODLE_BLOCK.match(d, at) or ZLIB_HEAD.match(d, at)):
+                     red(f'{label}: decoded shader at {offset + at:#x} is not a known record{ue_unknown(row[3], s)}')
+             except DecoderServiceError: raise
+@@ -385,6 +398,8 @@
+             _, ctl, code = rec
+             if ue_ray_module(where, f, ctl, code): continue
+             st = nvn2_stage(ctl, code)
++            if ue4_mesh_frequencies() and (not st or UE_SAGE_FREQ_UE4_MESH.get(f) != st):
++                red(f'{where}: shader is a {st} shader but has frequency {f}')
+             why = check(label, st, ctl, code) if st else 'no stage'
+             if why: red(f'{where} ({st}): {why}')
+             out.append((f'{label}#UE{offset + at:x}', st, bytes(ctl), bytes(code)))
+@@ -458,7 +473,8 @@
+         _, ctl, code = sage
+         if ue_ray_module(f'{label}: shader {i}', fr, ctl, code): return None
+         st = nvn2_stage(ctl, code)
+-        if st not in {0: ('vs',), 1: ('ms',), 2: ('ts',), 3: ('ps',), 4: ('gs',), 5: ('cs',)}.get(fr, ()): red(f'{label}: shader {i} is a {st} shader but has frequency {fr}')
++        frequencies = UE_SAGE_FREQ_UE4_MESH if ue4_mesh_frequencies() else UE_SAGE_FREQ_UE5
++        if not st or frequencies.get(fr) != st: red(f'{label}: shader {i} is a {st} shader but has frequency {fr}')
+         why = check(label, st, ctl, code)
+         if why: red(f'{label}: shader {i} ({st}): {why}')
+         return f'{label}#UE{i}', st, bytes(ctl), bytes(code)
+--- a/prepare/shaders/spv_direct.py
++++ b/prepare/shaders/spv_direct.py
+@@ -1,6 +1,7 @@
+ """Read global memory through entries found once per draw."""
+ import collections
+-from spv_loads import _RUN_BREAKERS, _raw_load_helper
++from spv_loads import _RUN_BREAKERS, _raw_load_helper, GMEM_MASK, GMEM_HINT_HIGH_LIMIT
++from dmsh_abi import GMEM_MAP_INDEX_BITS
+ from spv_module import (DEC_BUFFER_BLOCK, NO_RESULT_OPS, OP_ACCESS_CHAIN, OP_BITCAST, OP_BITWISE_AND, OP_BITWISE_OR, OP_BRANCH,
+                         OP_BRANCH_CONDITIONAL, OP_COMPOSITE_CONSTRUCT, OP_COMPOSITE_EXTRACT, OP_CONVERT_U_TO_PTR, OP_COPY_OBJECT,
+                         OP_DECORATE, OP_FUNCTION, OP_FUNCTION_CALL, OP_IADD, OP_IEQUAL_, OP_IMUL, OP_INOT_EQUAL,
+@@ -11,8 +12,8 @@
+                         _dominance)
+ 
+ 
+-GMEM_STEPS = 13            # the table search's steps (dmsh_abi.h DMSH_GMEM_MAP_ENTRIES 8192: the first step is 4096)
+-GMEM_DIRECT_SPAN = 4096    # the most bytes one shared check of direct_raw_loads covers; a failed check reads that far past the sink, and 8 KiB follow it (vka_mem.c vka_mem_sink)
++GMEM_STEPS = GMEM_MAP_INDEX_BITS  # table search depth from the shared ABI
++GMEM_DIRECT_SPAN = 4096    # the most bytes one shared check of direct_raw_loads covers; a failed check reads that far past the sink, and at least 16 KiB follow it (vka_mem.c vka_mem_sink)
+ # what main may not hold for direct_raw_loads: loops, phis, an early end, and whatever may not run twice or lies between the calls of a run (_RUN_BREAKERS)
+ _DIRECT_BREAKERS = _RUN_BREAKERS | {245, 246} | set(range(251, 256))   # OpPhi, OpLoopMerge; OpSwitch, OpKill, the returns, OpUnreachable
+ 
+@@ -36,7 +37,7 @@
+ 
+     - For each pointer the pool table entry holding it is found from values that are the same for every vertex of a draw: an entry already found for an earlier
+       pointer when it holds this one, else the table's 2 MiB hint as the helper tests it, else, in a block that only then runs, the hint of the next or the previous
+-      chunk when its entry holds the pointer (a pool that starts or ends inside the chunk), else, in a block inside that, the helper's 13-step search written
++      chunk when its entry holds the pointer (a pool that starts or ends inside the chunk), else, in a block inside that, the helper's 14-step search written
+       straight. A driver that runs draw-constant code once a draw (Turnip's preamble) hoists all of it, the blocks included. The entry's end is taken no further
+       than the next entry's start: below that the helper's search (the last entry starting at or below an address) finds this entry for any address.
+     - main runs once as a copy in which every load checks its address against its pointer's entry with plain arithmetic (start <= address, the last byte
+@@ -188,7 +189,7 @@
+         # An entry's start, end and delta, its end cut back to the next entry's start: below that no later entry starts at or below an address, so the helper's
+         # search lands on this entry for every address the checks let through, whatever else the table holds
+         r = [tab(en, k) for k in range(6)]
+-        last = e(OP_IEQUAL_, bty, en, U(8191)); nx = sel(last, en, e(OP_IADD, u32, en, U(1)))
++        last = e(OP_IEQUAL_, bty, en, U(GMEM_MASK)); nx = sel(last, en, e(OP_IADD, u32, en, U(1)))
+         nlo, nhi = sel(last, U(M32), tab(nx, 0)), sel(last, U(M32), tab(nx, 1))
+         cut = lt64(nlo, nhi, r[2], r[3])
+         r[2], r[3] = sel(cut, nlo, r[2]), sel(cut, nhi, r[3])
+@@ -200,9 +201,9 @@
+         for other in reversed(list(index)):   # an entry found for an earlier pointer that holds this one
+             r = rows[other]; holds = AND(le64(r[0], r[1], blo, bhi), lt64(blo, bhi, r[2], r[3]))
+             en = sel(holds, index[other], en); found = holds if found is None else OR(found, holds)
+-        chunk = e(OP_BITWISE_OR, u32, e(OP_SHL_LOGICAL, u32, bhi, U(11)), e(OP_SHR_LOGICAL, u32, blo, U(21)))   # the hint: word 6 of entry (chunk & 8191)
+-        hw = tab(e(OP_BITWISE_AND, u32, chunk, U(8191)), 6); eh = e(OP_BITWISE_AND, u32, hw, U(8191))
+-        good = AND(AND(e(OP_INOT_EQUAL, bty, eh, U(0)), e(OP_IEQUAL_, bty, e(OP_SHR_LOGICAL, u32, hw, U(13)), chunk)), e(OP_ULESS_THAN, bty, bhi, U(256)))
++        chunk = e(OP_BITWISE_OR, u32, e(OP_SHL_LOGICAL, u32, bhi, U(11)), e(OP_SHR_LOGICAL, u32, blo, U(21)))   # the hint: word 6 of entry (chunk & GMEM_MASK)
++        hw = tab(e(OP_BITWISE_AND, u32, chunk, U(GMEM_MASK)), 6); eh = e(OP_BITWISE_AND, u32, hw, U(GMEM_MASK))
++        good = AND(AND(e(OP_INOT_EQUAL, bty, eh, U(0)), e(OP_IEQUAL_, bty, e(OP_SHR_LOGICAL, u32, hw, U(GMEM_MAP_INDEX_BITS)), chunk)), e(OP_ULESS_THAN, bty, bhi, U(GMEM_HINT_HIGH_LIMIT)))
+         hint = sel(good, eh, U(0))
+         en, have = (hint, good) if found is None else (sel(found, en, hint), OR(found, good))
+         blk, merge = m.new_id(), m.new_id()   # else, in a block that only then runs:
+@@ -212,8 +213,8 @@
+         # bounds are checked here, since such a hint names a pool that may not hold the pointer
+         nen, ngood = U(0), None
+         for nc in (e(OP_ISUB, u32, chunk, U(1)), e(OP_IADD, u32, chunk, U(1))):   # the next chunk's wins: tried last
+-            nw = tab(e(OP_BITWISE_AND, u32, nc, U(8191)), 6); ne = e(OP_BITWISE_AND, u32, nw, U(8191))
+-            g = AND(AND(e(OP_INOT_EQUAL, bty, ne, U(0)), e(OP_IEQUAL_, bty, e(OP_SHR_LOGICAL, u32, nw, U(13)), nc)), e(OP_ULESS_THAN, bty, bhi, U(256)))
++            nw = tab(e(OP_BITWISE_AND, u32, nc, U(GMEM_MASK)), 6); ne = e(OP_BITWISE_AND, u32, nw, U(GMEM_MASK))
++            g = AND(AND(e(OP_INOT_EQUAL, bty, ne, U(0)), e(OP_IEQUAL_, bty, e(OP_SHR_LOGICAL, u32, nw, U(GMEM_MAP_INDEX_BITS)), nc)), e(OP_ULESS_THAN, bty, bhi, U(GMEM_HINT_HIGH_LIMIT)))
+             g = AND(g, AND(le64(tab(ne, 0), tab(ne, 1), blo, bhi), lt64(blo, bhi, tab(ne, 2), tab(ne, 3))))
+             nen = sel(g, ne, nen); ngood = g if ngood is None else OR(ngood, g)
+         blk2, merge2 = m.new_id(), m.new_id()   # else the search, in a block that only then runs
+--- a/prepare/shaders/spv_gmem.py
++++ b/prepare/shaders/spv_gmem.py
+@@ -46,7 +46,7 @@
+     """Read-only Function pointer parameters of non-entry functions passed by value; in the translator's GlobalToStorage raw helpers (the functions that make a
+     physical pointer: GMEM_MAP search, GMEM_LOG probes, the access) the 8-probe log CAS chain collapsed to one probe and the inPool branch removed, the access going to
+     the table's sink word when the address is in no pool (gmem_sink), so inlining hundreds of helper calls does not multiply basic blocks, SSA defs, and Function
+-    variables in the driver (Turnip nir_opt_algebraic). The binary search keeps all its steps (13, GlobalToStorage.GmemMapLog2): the table holds up to
++    variables in the driver (Turnip nir_opt_algebraic). The binary search keeps all its steps (GlobalToStorage.GmemMapLog2): the table holds up to
+     DMSH_GMEM_MAP_ENTRIES pools, and a shorter search finds only the first 2^steps (cut to 6, it found the first 64: Donkey Kong Bananza's terrain records sat past them,
+     docs/reference/shaders.md, Global memory at an address loaded from memory; the cut came back once with a merge, A search cut that came back). The helpers' own fast
+     paths (the entry chosen last, the 2 MiB chunk's hint) are what make most lookups short now. The inPool branch goes only when it is the branch around the access
+--- a/prepare/shaders/spv_loads.py
++++ b/prepare/shaders/spv_loads.py
+@@ -1,4 +1,5 @@
+ """Recognise raw load runs and build constant buffer and cached load helpers."""
++from dmsh_abi import GMEM_MAP_ENTRIES, GMEM_MAP_INDEX_BITS, GMEM_HINT_SHIFT
+ from spv_module import (LOOP_DONT_UNROLL, NO_RESULT_OPS, OP_ACCESS_CHAIN, OP_BITCAST, OP_BITWISE_AND, OP_BITWISE_OR, OP_BRANCH,
+                         OP_BRANCH_CONDITIONAL, OP_COMPOSITE_CONSTRUCT, OP_COMPOSITE_EXTRACT, OP_CONSTANT_NULL, OP_CONTROL_BARRIER,
+                         OP_CONVERT_U_TO_PTR, OP_COPY_OBJECT, OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_CALL, OP_FUNCTION_END,
+@@ -9,6 +10,10 @@
+                         OP_ULESS_THAN, OP_ULESS_THAN_EQUAL, OP_VARIABLE, OP_VECTOR_INSERT_DYNAMIC, SC_FUNCTION,
+                         SC_PHYSICAL_STORAGE_BUFFER, SC_PRIVATE, SC_STORAGE_BUFFER, SC_UNIFORM)
+ 
++
++GMEM_MASK = GMEM_MAP_ENTRIES - 1
++GMEM_FIRST_STEP = GMEM_MAP_ENTRIES // 2
++GMEM_HINT_HIGH_LIMIT = 1 << (GMEM_HINT_SHIFT - GMEM_MAP_INDEX_BITS)
+ 
+ GMEM_RUN_WORDS = 4   # the most words of one run cache_raw_loads reads at once (the translator splits a 128-bit global load into four 32-bit raw loads)
+ GMEM_CACHE_MIN_CALLS = 4   # a module with fewer raw load calls is left as it is: its few inlined helpers cost little, and its library entry stays the same
+@@ -283,15 +288,15 @@
+     def least(p, q): return pick(lt(p, q), p, q)
+     # the entry: the 2 MiB chunk's hint, else the search for the last entry that starts at or below the address (as the helper does)
+     chunk = val(OP_BITWISE_OR, u32, shift(OP_SHL_LOGICAL, bhi, 11), shift(OP_SHR_LOGICAL, blo, 21))
+-    hint = word(cast(val(OP_BITWISE_AND, u32, chunk, U(8191)), u32, ity), 6)
+-    held = val(OP_BITWISE_AND, u32, hint, U(8191)); held_i = cast(held, u32, ity)
+-    good = both(both(val(OP_INOT_EQUAL, bty, held, U(0)), val(OP_IEQUAL_, bty, shift(OP_SHR_LOGICAL, hint, 13), chunk)),
+-                both(lt(bhi, U(256)), lt64(blo, bhi, word(held_i, 2), word(held_i, 3))))
++    hint = word(cast(val(OP_BITWISE_AND, u32, chunk, U(GMEM_MASK)), u32, ity), 6)
++    held = val(OP_BITWISE_AND, u32, hint, U(GMEM_MASK)); held_i = cast(held, u32, ity)
++    good = both(both(val(OP_INOT_EQUAL, bty, held, U(0)), val(OP_IEQUAL_, bty, shift(OP_SHR_LOGICAL, hint, GMEM_MAP_INDEX_BITS), chunk)),
++                both(lt(bhi, U(GMEM_HINT_HIGH_LIMIT)), lt64(blo, bhi, word(held_i, 2), word(held_i, 3))))
+     S, H, B, C, M, K, W, D, x0, x1, s0, s1 = (m.new_id() for _ in range(12))
+     op(OP_SELECTION_MERGE, K, 0); op(OP_BRANCH_CONDITIONAL, good, K, S)
+     op(OP_LABEL, S); op(OP_BRANCH, H)
+     op(OP_LABEL, H)
+-    op(OP_PHI, ity, x0, I(0), S, x1, C); op(OP_PHI, ity, s0, I(4096), S, s1, C)
++    op(OP_PHI, ity, x0, I(0), S, x1, C); op(OP_PHI, ity, s0, I(GMEM_FIRST_STEP), S, s1, C)
+     op(OP_LOOP_MERGE, M, C, LOOP_DONT_UNROLL); op(OP_BRANCH, B)
+     op(OP_LABEL, B)
+     nx = val(OP_IADD, ity, x0, s0)
+@@ -312,7 +317,7 @@
+     op(OP_SELECTION_MERGE, D, 0); op(OP_BRANCH_CONDITIONAL, over, W, D)
+     # the buffer runs over the entry's end: the next entry, when it starts there (entries are sorted, unused ones start at ~0; the last one has no next)
+     op(OP_LABEL, W)
+-    last = val(OP_IEQUAL_, bty, idx, I(8191))
++    last = val(OP_IEQUAL_, bty, idx, I(GMEM_MASK))
+     nxt = val(OP_IADD, ity, idx, val(OP_SELECT, ity, last, I(0), I(1)))
+     s2lo, s2hi, e2lo, e2hi, d2lo, d2hi = (word(nxt, w) for w in range(6))
+     joined = both(val(OP_IEQUAL_, bty, s2lo, elo), val(OP_IEQUAL_, bty, s2hi, ehi))
+@@ -342,7 +347,7 @@
+     address loaded from memory) replaced by calls of one generated function per helper and run length: the pool table entry of the last access kept in six Private
+     words (start, end, delta), and a run of up to four words at one base address (the translator splits a 128-bit load into four calls at +0, +4, +8, +12 of the
+     same 64-bit address) read at once when the entry holds all of them: no table read, no branch taken. Otherwise (the first access of an invocation, another pool,
+-    a run that leaves its entry) a cold loop looks each word up as the helper does (the 2 MiB chunk's hint, else the 13-step search), keeps its entry and reads it; an
++    a run that leaves its entry) a cold loop looks each word up as the helper does (the 2 MiB chunk's hint, else the 14-step search), keeps its entry and reads it; an
+     address in no entry reads the table's sink (entry 0, words 6 and 7) and gives 0, as the helper gives 0. The value of every word is the helper's.
+ 
+     Why: the driver inlines every call, each with the helper's branches and search loop, so a vertex shader of 253 calls became ~1,000 small blocks; Turnip's ir3
+@@ -402,7 +407,7 @@
+     v4 = m.add_type(OP_TYPE_VECTOR, u32, 4)
+     u64 = m.add_type(OP_TYPE_INT, 64, 0)
+     ppriv = m.add_type(OP_TYPE_POINTER, SC_PRIVATE, u32)
+-    U = {v: m.add_const(u32, v) for v in (0, 1, 4, 11, 13, 21, 256, 8191, 0xffffffff)}
++    U = {v: m.add_const(u32, v) for v in (0, 1, 4, 11, GMEM_MAP_INDEX_BITS, 21, GMEM_HINT_HIGH_LIMIT, GMEM_MASK, 0xffffffff)}
+     U.update({4 * k: m.add_const(u32, 4 * k) for k in range(1, GMEM_RUN_WORDS)})
+     z4 = m.new_id(); m._insert_decl([3 << 16 | OP_CONSTANT_NULL, v4, z4])
+     caches, gfns, new_globals = {}, {}, []
+@@ -454,7 +459,7 @@
+     def val(o, ty, *w):
+         r = m.new_id(); ins.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+     def cast(v, frm, to): return v if frm == to else val(OP_BITCAST, to, v)
+-    I = {v: m.add_const(ity, v) for v in (0, 1, 2, 3, 4, 5, 6, 7, 8, 4096)}
++    I = {v: m.add_const(ity, v) for v in (0, 1, 2, 3, 4, 5, 6, 7, 8, GMEM_FIRST_STEP)}
+     def word(idx_i, w):   # table word w of entry idx (an int of the index type) → u32
+         p = val(OP_ACCESS_CHAIN, tptr, table, I[0], val(OP_IADD, ity, val(OP_IMUL, ity, idx_i, I[8]), I[w]))
+         return cast(val(OP_LOAD, m.pointee(tptr)[1], p), m.pointee(tptr)[1], u32)
+@@ -495,16 +500,16 @@
+     op(OP_LABEL, LB)
+     x, y = add64(lu, hu, val(OP_IMUL, u32, k0, U[4]), U[0])
+     chunk = val(OP_BITWISE_OR, u32, val(OP_SHL_LOGICAL, u32, y, U[11]), val(OP_SHR_LOGICAL, u32, x, U[21]))
+-    hw = word(cast(val(OP_BITWISE_AND, u32, chunk, U[8191]), u32, ity), 6)
+-    hidx = val(OP_BITWISE_AND, u32, hw, U[8191])
+-    hok = val(OP_LOGICAL_AND, bty, val(OP_LOGICAL_AND, bty, val(OP_INOT_EQUAL, bty, hidx, U[0]), val(OP_IEQUAL_, bty, val(OP_SHR_LOGICAL, u32, hw, U[13]), chunk)),
+-              val(OP_ULESS_THAN, bty, y, U[256]))
++    hw = word(cast(val(OP_BITWISE_AND, u32, chunk, U[GMEM_MASK]), u32, ity), 6)
++    hidx = val(OP_BITWISE_AND, u32, hw, U[GMEM_MASK])
++    hok = val(OP_LOGICAL_AND, bty, val(OP_LOGICAL_AND, bty, val(OP_INOT_EQUAL, bty, hidx, U[0]), val(OP_IEQUAL_, bty, val(OP_SHR_LOGICAL, u32, hw, U[GMEM_MAP_INDEX_BITS]), chunk)),
++              val(OP_ULESS_THAN, bty, y, U[GMEM_HINT_HIGH_LIMIT]))
+     hidx_i = cast(hidx, u32, ity)
+     hok = val(OP_LOGICAL_AND, bty, hok, lt(y, x, word(hidx_i, 3), word(hidx_i, 2)))
+     op(OP_SELECTION_MERGE, SMM, 0); op(OP_BRANCH_CONDITIONAL, hok, SMM, SB)
+     op(OP_LABEL, SB); op(OP_BRANCH, SH)
+     op(OP_LABEL, SH)
+-    ins.append([7 << 16 | OP_PHI, ity, x0, I[0], SB, x1, SC]); ins.append([7 << 16 | OP_PHI, ity, s0, I[4096], SB, s1, SC])
++    ins.append([7 << 16 | OP_PHI, ity, x0, I[0], SB, x1, SC]); ins.append([7 << 16 | OP_PHI, ity, s0, I[GMEM_FIRST_STEP], SB, s1, SC])
+     op(OP_LOOP_MERGE, SM, SC, LOOP_DONT_UNROLL); op(OP_BRANCH, SBB)
+     op(OP_LABEL, SBB)
+     nx = val(OP_IADD, ity, x0, s0)
+--- a/prepare/tests/test_dmsh_abi.py
++++ b/prepare/tests/test_dmsh_abi.py
+@@ -15,6 +15,22 @@
+         for name in ('C2_TEX', 'C2_SAMP', 'C0_SSBO_PS', 'DRV_SIZE', 'KIND_CBUF', 'KIND_UNKNOWN'): self.assertIn(name, abi.VALUES)
+         kinds = [v for k, v in abi.VALUES.items() if k.startswith('KIND_')]
+         self.assertEqual(len(kinds), len(set(kinds)), 'two binding kinds with the same name')
++
++    def test_gmem_capacity_agrees_with_translator(self):
++        from spv_direct import GMEM_STEPS
++        from spv_loads import GMEM_MASK, GMEM_FIRST_STEP, GMEM_HINT_HIGH_LIMIT
++        cs = (REPO / 'third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs').read_text()
++        def constant(name):
++            return int(re.search(r'const int ' + name + r' = (\d+);', cs).group(1))
++        self.assertEqual(abi.GMEM_MAP_ENTRIES, 16384)
++        self.assertEqual(1 << abi.GMEM_MAP_INDEX_BITS, abi.GMEM_MAP_ENTRIES)
++        self.assertEqual(constant('GmemMapLog2'), GMEM_STEPS)
++        self.assertEqual(GMEM_STEPS, abi.GMEM_MAP_INDEX_BITS)
++        self.assertEqual(constant('GmemHintShift'), abi.GMEM_HINT_SHIFT)
++        self.assertEqual(constant('GmemMapEntryWords') * 4, abi.GMEM_MAP_ENTRY)
++        self.assertEqual(GMEM_MASK, abi.GMEM_MAP_ENTRIES - 1)
++        self.assertEqual(GMEM_FIRST_STEP, abi.GMEM_MAP_ENTRIES // 2)
++        self.assertEqual(GMEM_HINT_HIGH_LIMIT, 1 << (abi.GMEM_HINT_SHIFT - GMEM_STEPS))
+ 
+     def test_reader_is_strict(self):
+         good = '// comment\n#pragma once\n\n#define DMSH_A 0x20   // a\n#define DMSH_B "b"\n#define DMSH_C 0\n'
+--- /dev/null
++++ b/prepare/tests/test_rebirth_shader_frequency.py
+@@ -0,0 +1,81 @@
++"""Synthetic NVN2 archive tests for the experimental Rebirth profile."""
++import contextlib
++import io
++import os
++import struct
++import sys
++import unittest
++from pathlib import Path
++from unittest.mock import patch, Mock
++
++ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT))
++import prepare
++with patch.dict(os.environ, DM_GAME='0400245021D2C000'):
++    import android_profile, game, scan_cache, shader_unreal, split_config, uepak
++
++
++def sage(stage, sph=0):
++    code = struct.pack('<I', sph) + bytes(252)
++    ctl = bytearray(0xd8)
++    ctl[:8] = uepak.CTL_NVN2
++    struct.pack_into('<I', ctl, 0x44, len(code))
++    ctl[0x56] = stage
++    if stage == 5:
++        struct.pack_into('<3I', ctl, 0x58, 32, 1, 1)
++    return b'Global/Test\0' + struct.pack('<I', len(code)) + code + struct.pack('<I', len(ctl)) + ctl
++
++
++class RebirthShaderFrequency(unittest.TestCase):
++    def test_survey_gate_requires_full_matching_build_ids(self):
++        ids = {
++            'main': '12cca0469530607afe3c01584f405118',
++            'subsdk2': '8e9e9f32249edaf6b703613ed15e2992',
++            'sdk': '31945f745022d0232d2562252641b3d3',
++        }
++        self.assertEqual(android_profile.shader_format_rows(0x04008BE0262BC000, ids), ['shader_ue_frequency\tue4_mesh'])
++        self.assertEqual(android_profile.shader_format_rows(0x04008BE0262BC000, {**ids, 'main': ids['main'][:16]}), [])
++        self.assertEqual(android_profile.shader_format_rows(0x04008BE0262BC000, {**ids, 'sdk': '0'*32}), [])
++        self.assertEqual(android_profile.shader_format_rows(0x0400245021D2C000, ids), [])
++
++    def test_rebirth_profile_and_all_eight_stages(self):
++        with patch.object(split_config, 'GAME', Mock(get=lambda key, default='': 'ue4_mesh' if key == 'shader_ue_frequency' else default)):
++            for frequency, stage, record in [
++                (0, 'vs', sage(0, 0x461)), (1, 'ms', sage(7)),
++                (2, 'ts', sage(6)), (3, 'hs', sage(2, 0x861)),
++                (4, 'ds', sage(3, 0xc61)), (5, 'ps', sage(1, 0x1462)),
++                (6, 'gs', sage(4, 0x1061)), (7, 'cs', sage(5))]:
++                with self.subTest(stage=stage):
++                    self.assertEqual(shader_unreal.ue_record('Global', frequency, frequency, record)[1], stage)
++
++    def test_rebirth_does_not_silently_discard_compute_or_geometry(self):
++        with patch.object(split_config, 'GAME', Mock(get=lambda key, default='': 'ue4_mesh' if key == 'shader_ue_frequency' else default)):
++            with self.assertRaises(SystemExit):
++                shader_unreal.ue_record('Global', 0, 7, b'bad record')
++            with self.assertRaises(SystemExit):
++                shader_unreal.ue_record('Global', 0, 7, sage(8))
++            with self.assertRaises(SystemExit):
++                shader_unreal.ue_record('Global', 0, 5, sage(5))
++
++    def test_frequency_invalidates_old_scan_results(self):
++        jobs = [('archive',)]
++        identities = {'archive': 'unchanged'}
++        with patch.object(split_config, 'GAME', Mock(get=lambda key, default='': default)):
++            old_names = scan_cache.job_names(jobs, identities)
++            old_digest = scan_cache.scan_digest([], jobs, sources=[], identities=identities)
++        with patch.object(split_config, 'GAME', Mock(get=lambda key, default='': 'ue4_mesh' if key == 'shader_ue_frequency' else default)):
++            self.assertNotEqual(old_names, scan_cache.job_names(jobs, identities))
++            self.assertNotEqual(old_digest, scan_cache.scan_digest([], jobs, sources=[], identities=identities))
++
++    def test_existing_ue5_frequency_and_ray_handling(self):
++        with patch.object(split_config, 'GAME', game.load('0400245021D2C000')):
++            self.assertEqual(shader_unreal.ue_record('Global', 0, 5, sage(5))[1], 'cs')
++            self.assertEqual(shader_unreal.ue_record('Global', 0, 3, sage(1, 0x1462))[1], 'ps')
++            with contextlib.redirect_stdout(io.StringIO()):
++                self.assertIsNone(shader_unreal.ue_record('Global', 0, 7, sage(8)))
++            with self.assertRaises(SystemExit):
++                shader_unreal.ue_record('Global', 0, 7, sage(5))
++
++
++if __name__ == '__main__':
++    unittest.main()
+--- a/prepare/tests/test_vk_buffer_loads.py
++++ b/prepare/tests/test_vk_buffer_loads.py
+@@ -18,7 +18,7 @@
+ from spv_locals import promote_locals
+ from spv_module import Module
+ from test_vk_gmem_cache import M, SHADER, calls, run  # noqa: E402
+-from test_vk_gmem_helpers import pool_table, word_at  # noqa: E402
++from test_vk_gmem_helpers import GMEM_MASK, pool_table, word_at  # noqa: E402
+ 
+ READS = [(0, None, 0), (1, None, 0x10), (0, None, 0x14), (1, 'i', 0), (0, 'i', 48), (0, 'i', 52), (1, 'j', -4), (0, 'j', 8), (1, None, 0xfffc)]   # (handle, index, offset), io 16 on
+ 
+@@ -123,7 +123,7 @@
+                                   pack(e - 0x10000, 0x10000), pack(e, 0x40), pack(e99 + 0x100, 0x100), pack(0, 0x100), pack(s1 - 0x100, 0x1000), pack(s1, 0), pack(1 << 48, 0x1000)])
+ 
+     def test_last_entry(self):
+-        table, pools, _ = pool_table(8191)
++        table, pools, _ = pool_table(GMEM_MASK)
+         s, e, _ = pools[-1]
+         self.check(table, pools[-3:], [pack(s, 0x10000), pack(e - 0x40, 0x10000)])
+ 
+--- a/prepare/tests/test_vk_gmem_cache.py
++++ b/prepare/tests/test_vk_gmem_cache.py
+@@ -1,6 +1,6 @@
+ """The Vulkan library's cache_raw_loads (spv_loads.py): the GlobalToStorage raw load helpers' calls read through the pool table entry kept last.
+ 
+-The helper is shaped as the translator's since a319e773 (the entry chosen last, the 2 MiB chunk's hint, the 13-step search, the inPool check, the access through a
++The helper is shaped as the translator's since a319e773 (the entry chosen last, the 2 MiB chunk's hint, the 14-step search, the inPool check, the access through a
+ physical pointer: test_vk_gmem_helpers.py), after promote_locals and loop_pool_search as vk_finish.py runs them. main reads the base address from io and
+ loads words at base + 0, 4, 8, 12 (the high word with the translator's carry), then one word after a store to io (a run ends there), then a single word and a run
+ of two at another address. cache_raw_loads makes the 4-word run one call, the 2-word run one call, keeps the store between the runs and leaves the store helper alone.
+@@ -26,7 +26,7 @@
+                         OP_FUNCTION_CALL, OP_FUNCTION_PARAMETER, OP_LABEL, OP_LOAD, OP_LOOP_MERGE, OP_PHI, OP_RETURN, OP_RETURN_VALUE,
+                         OP_SELECT, OP_SELECTION_MERGE, OP_STORE, OP_TYPE_INT, OP_TYPE_POINTER, OP_TYPE_VECTOR, OP_VARIABLE, SC_OUTPUT,
+                         SC_PRIVATE)
+-from test_vk_gmem_helpers import ADDR, FIND_NEW, LOG, pool_table, word_at  # noqa: E402
++from test_vk_gmem_helpers import has_hint, ADDR, FIND_NEW, LOG, pool_table, word_at  # noqa: E402
+ 
+ SHADER = '''#version 450
+ #extension GL_EXT_buffer_reference : require
+@@ -241,7 +241,7 @@
+ 
+     def test_same_words(self):
+         table, pools, sink = pool_table(300)
+-        hinted = lambda a: table[((a >> 21) & 8191) * 8 + 6] >> 13 == (a >> 21) & 0x7ffff and table[((a >> 21) & 8191) * 8 + 6] & 8191
++        hinted = lambda a: has_hint(table, a)
+         # two pools that touch: pool 151 ends where pool 152 starts (a run that leaves one pool goes on in the next)
+         s151, e151, d151 = pools[150]; s152, e152, d152 = pools[151]
+         e2 = s152; table[151 * 8 + 2:151 * 8 + 4] = [e2 & M, e2 >> 32]; pools[150] = (s151, e2, d151)
+--- a/prepare/tests/test_vk_gmem_direct.py
++++ b/prepare/tests/test_vk_gmem_direct.py
+@@ -27,7 +27,7 @@
+ from spv_locals import promote_locals
+ from spv_module import Module, OP_BRANCH, OP_BRANCH_CONDITIONAL, OP_FUNCTION_CALL, OP_LABEL, SC_OUTPUT
+ from test_vk_gmem_cache import run  # noqa: E402
+-from test_vk_gmem_helpers import ADDR, FIND_NEW, pool_table  # noqa: E402
++from test_vk_gmem_helpers import has_hint, ADDR, FIND_NEW, pool_table  # noqa: E402
+ 
+ M = 0xffffffff
+ SCALE = 48   # bytes between a record's wide loads
+@@ -185,7 +185,7 @@
+         # two pools that touch: pool 151 ends where pool 152 starts (a record that leaves one goes on in the next, with another delta)
+         s151, _, d151 = pools[150]; e2 = pools[151][0]
+         table[151 * 8 + 2:151 * 8 + 4] = [e2 & M, e2 >> 32]; pools[150] = (s151, e2, d151)
+-        hinted = lambda a: table[((a >> 21) & 8191) * 8 + 6] >> 13 == (a >> 21) & 0x7ffff and table[((a >> 21) & 8191) * 8 + 6] & 8191
++        hinted = lambda a: has_hint(table, a)
+         cases = []   # (A, B, x)
+         for p in (1, 64, 65, 151, 152, 200, 300):
+             s_, e_, _ = pools[p - 1]; mid = (s_ + e_) // 2 & ~3
+@@ -220,7 +220,7 @@
+ 
+     def test_neighbour_hint(self):
+         """a pointer in a chunk its pool holds only in part (the pool's first or last chunk) is found through the next or the previous chunk's hint, not the
+-        13-step search: it reads the table about as often as a pointer in a chunk with a hint of its own (the search alone reads it 26 times)"""
++        14-step search: it reads the table about as often as a pointer in a chunk with a hint of its own (the search alone reads it 28 times)"""
+         table, pools, _ = pool_table(300)
+         class Counted(list):
+             def __getitem__(self, i):
+--- a/prepare/tests/test_vk_gmem_helpers.py
++++ b/prepare/tests/test_vk_gmem_helpers.py
+@@ -1,19 +1,19 @@
+ """The Vulkan library's GlobalToStorage raw helpers after promote_locals (spv_gmem.py simplify_helpers, gmem_sink), on compute shaders with helpers shaped as the
+ translator's (GlobalToStorage.cs TryGenerateRawStorageOp):
+ 
+-- the helper since a319e773: the entry chosen last (a private word), the 2 MiB chunk's hint (word 6 of entry chunk & 8191), the 13-step binary search over the 8192-entry
++- the helper since a319e773: the entry chosen last (a private word), the 2 MiB chunk's hint (word 6 of entry chunk & entry mask), the 14-step binary search over the 16384-entry
+   pool table, the inPool check, the bitmap write log (read, then AtomicOr of the entry's bit) and the access through a physical pointer. It keeps every branch (none is
+-  the branch around the access alone) and every one of the 13 search steps;
++  the branch around the access alone) and every one of the 14 search steps;
+ - the older shape (one inPool branch around the log and the access), with the bitmap log: it loses that branch, takes the table's sink (entry 0, words 6 and 7) for an
+-  address in no pool, and its log OR writes nothing then (ORs 0); the 13 search steps stay;
++  address in no pool, and its log OR writes nothing then (ORs 0); the 14 search steps stay;
+ - a plain helper with a branch, which keeps it.
+ 
+ Every search step must stay: a search cut to 6 steps finds only the first 64 of the table's entries (Donkey Kong Bananza's terrain records sat past them; the cut
+ came back once with a merge: docs/reference/shaders.md, A search cut that came back). Each result passes spirv-val.
+ 
+-test_translator_chain: the search as the translator emits it (a 2 MiB-chunk hint first, then 13 steps from 4096, each step's index a value of its own, so that
+-after promote_locals each OpSelect takes the one before it as its false operand): all 13 steps stay. test_loop_search: loop_pool_search makes that chain one loop
+-(DontUnroll) of one step; the helper, run by a small SPIR-V interpreter before and after over a table of 300 pools, finds every pool (entries past 64, an address in
++test_translator_chain: the search as the translator emits it (a 2 MiB-chunk hint first, then 14 steps from 8192, each step's index a value of its own, so that
++after promote_locals each OpSelect takes the one before it as its false operand): all 14 steps stay. test_loop_search: loop_pool_search makes that chain one loop
++(DontUnroll) of one step; the helper, run by a small SPIR-V interpreter before and after over a full table, finds selected pools (entries past 64, an address in
+ a 2 MiB chunk a pool covers only partly, so no hint) and the sink for an address in no pool, as a scan of the pools does."""
+ from pathlib import Path
+ import shutil
+@@ -31,7 +31,11 @@
+                         OP_LOAD, OP_LOOP_MERGE, OP_PHI, OP_RETURN_VALUE, OP_SELECT, OP_SELECTION_MERGE, OP_STORE, OP_TYPE_POINTER,
+                         OP_VARIABLE)
+ 
+-STEPS = 13   # GlobalToStorage.GmemMapLog2 (dmsh_abi.h DMSH_GMEM_MAP_ENTRIES 8192)
++from dmsh_abi import GMEM_MAP_ENTRIES, GMEM_MAP_INDEX_BITS, GMEM_HINT_SHIFT
++
++STEPS = GMEM_MAP_INDEX_BITS
++GMEM_MASK = GMEM_MAP_ENTRIES - 1
++HINT_HIGH_LIMIT = 1 << (GMEM_HINT_SHIFT - STEPS)
+ 
+ AT = 'any(bvec2(map.w[{e} + 1] < hi, all(bvec2(map.w[{e} + 1] == hi, map.w[{e}] <= lo))))'           # the address at or above the entry's start
+ BELOW = 'any(bvec2(hi < map.w[{e} + 3], all(bvec2(hi == map.w[{e} + 3], lo < map.w[{e} + 2]))))'      # the address below the entry's end
+@@ -58,10 +62,10 @@
+     int le = int(sel) * 8;
+     if (!all(bvec2({AT.format(e='le')}, {BELOW.format(e='le')}))) {{
+         uint chunk = (hi << 11) | (lo >> 21);
+-        uint hint = map.w[(chunk & 8191u) * 8u + 6u];
+-        uint hidx = hint & 8191u;
++        uint hint = map.w[(chunk & {GMEM_MASK}u) * 8u + 6u];
++        uint hidx = hint & {GMEM_MASK}u;
+         sel = hidx;
+-        if (!all(bvec3(hidx != 0u, (hint >> 13) == chunk, hi < 256u))) {{
++        if (!all(bvec3(hidx != 0u, (hint >> {STEPS}) == chunk, hi < {HINT_HIGH_LIMIT}u))) {{
+             int i{STEPS} = 0;
+ {SEARCH}
+             sel = uint(i0);
+@@ -136,7 +140,7 @@
+ '''
+ 
+ 
+-XSTEPS = 13   # the translator's search: steps 4096 .. 1
++XSTEPS = STEPS   # the translator's search
+ 
+ XSEARCH = '\n'.join(f'''        int c{k} = i{k} + {1 << (XSTEPS - 1 - k)}; uint sl{k} = map.w[c{k} * 8], sh{k} = map.w[c{k} * 8 + 1];
+         int i{k + 1} = any(bvec2(sh{k} < hi, all(bvec2(sh{k} == hi, sl{k} <= lo)))) ? c{k} : i{k};''' for k in range(XSTEPS))
+@@ -150,9 +154,9 @@
+ 
+ uint gload(uint lo, uint hi)
+ {{
+-    int hint = int(map.w[(((hi << 11) | (lo >> 21)) & 8191u) * 8u + 6u]);
+-    int idx = hint & 8191;
+-    if (!((hint & 8191) != 0 && uint(hint) >> 13 == ((hi << 11) | (lo >> 21)) && hi < 256u)) {{
++    int hint = int(map.w[(((hi << 11) | (lo >> 21)) & {GMEM_MASK}u) * 8u + 6u]);
++    int idx = hint & {GMEM_MASK};
++    if (!((hint & {GMEM_MASK}) != 0 && uint(hint) >> {STEPS} == ((hi << 11) | (lo >> 21)) && hi < {HINT_HIGH_LIMIT}u)) {{
+         int i0 = 0;
+ {XSEARCH}
+         idx = i{XSTEPS};
+@@ -222,7 +226,7 @@
+         return raw
+ 
+     def test_helper_keeps_every_step(self):
+-        """The helper since a319e773: all 13 search steps and every branch stay (no branch is the one around the access alone); the log's OR is untouched"""
++        """The helper since a319e773: all 14 search steps and every branch stay (no branch is the one around the access alone); the log's OR is untouched"""
+         before, m = self.build(NEW)
+         branches = sorted(ops(b).count(OP_BRANCH_CONDITIONAL) for b in self.raw_and_plain(before))
+         raw = self.raw_and_plain(m)
+@@ -236,7 +240,7 @@
+         self.assertEqual(ors, 1, 'the store logs its entry')
+ 
+     def test_inpool_branch_with_bitmap_log(self):
+-        """The older shape: the inPool branch goes, an address in no pool takes the sink (entry 0, words 6 and 7) and the bitmap log ORs 0 then; all 13 steps stay"""
++        """The older shape: the inPool branch goes, an address in no pool takes the sink (entry 0, words 6 and 7) and the bitmap log ORs 0 then; all 14 steps stay"""
+         _, m = self.build(OLD)
+         mapvar = next(v['id'] for v in m.resources() if v['binding'] == 0)
+         consts = {i: v[0] for i, (_, v) in m.consts.items()}
+@@ -302,11 +306,11 @@
+         mapvar = next(v['id'] for v in m.resources() if v['binding'] == 0)
+         n_map = sum(1 for x in body if x[0] & 0xffff == OP_ACCESS_CHAIN and x[3] == mapvar)
+         (ubody,) = functions(unrolled).values()
+-        self.assertEqual(sum(1 for x in ubody if x[0] & 0xffff == OP_ACCESS_CHAIN and x[3] == mapvar) - n_map, 2 * (XSTEPS - 1), 'one step\'s two table reads, not 13')
+-        table, pools, sink = pool_table(300)
+-        hinted = lambda a: table[((a >> 21) & 8191) * 8 + 6] >> 13 == (a >> 21) & 0x7ffff and table[((a >> 21) & 8191) * 8 + 6] & 8191
++        self.assertEqual(sum(1 for x in ubody if x[0] & 0xffff == OP_ACCESS_CHAIN and x[3] == mapvar) - n_map, 2 * (XSTEPS - 1), 'one step\'s two table reads, not the whole search')
++        table, pools, sink = pool_table(GMEM_MASK)
++        hinted = lambda a: has_hint(table, a)
+         addrs = [0x0f_ffff_fff0, pools[-1][1] + 0x100]
+-        for p in (1, 2, 63, 64, 65, 66, 128, 200, 255, 299, 300):
++        for p in (1, 2, 63, 64, 65, 66, 128, 200, 255, 299, 300, 8191, 8192, 8193, GMEM_MASK):
+             s_, e_, _ = pools[p - 1]
+             addrs += [s_, s_ + 4, (s_ + e_) // 2 & ~3, e_ - 4, e_, e_ + 0x1000]
+         part = next(a for a in range(pools[199][0], pools[199][1], 0x10000) if not hinted(a))   # pool 200: a chunk it covers only partly
+@@ -320,14 +324,19 @@
+             else: self.assertEqual(got[1], want, f'address {a:#x}')
+ 
+ 
++def has_hint(table, a):
++    chunk = a >> GMEM_HINT_SHIFT
++    h = table[(chunk & GMEM_MASK) * 8 + 6]
++    return h >> STEPS == chunk and h & GMEM_MASK
++
+ def pool_table(n):
+     """The GMEM_MAP table of n pools (entries 1..n, sorted, 4.5 MiB every 6 MiB from 64 GiB, each with its own delta), entry 0 holding the sink (words 6 and 7), the
+-    entries after the last never at or below an address, a hint (word 6: chunk << 13 | entry) for every 2 MiB chunk a pool covers whole → (words, [(start, end, delta)], sink)"""
+-    w = [0] * (8192 * 8)
++    entries after the last never at or below an address, a hint (word 6: chunk << index_bits | entry) for every 2 MiB chunk a pool covers whole → (words, [(start, end, delta)], sink)"""
++    w = [0] * (GMEM_MAP_ENTRIES * 8)
+     sink = 0x7_0000_0000
+     w[6], w[7] = sink & 0xffffffff, sink >> 32
+     pools = []
+-    for p in range(1, 8192):
++    for p in range(1, GMEM_MAP_ENTRIES):
+         if p <= n:
+             s = 0x10_0000_0000 + (p - 1) * 0x60_0000 + 0x8000; e = s + 0x48_0000; dl = 0x1_0000_0000 + p * 0x10_0000
+             pools.append((s, e, dl))
+@@ -335,7 +344,7 @@
+         else: w[p * 8:p * 8 + 2] = [0xffffffff, 0xffffffff]
+     for p, (s, e, _) in enumerate(pools, 1):
+         for c in range((s + 0x1fffff) >> 21, e >> 21):
+-            if (c + 1) << 21 <= e: w[(c & 8191) * 8 + 6] = (c << 13 | p) & 0xffffffff
++            if (c + 1) << 21 <= e and (c & GMEM_MASK) and c < (1 << (32 - STEPS)): w[(c & GMEM_MASK) * 8 + 6] = c << STEPS | p
+     return w, pools, sink
+ 
+ 
+--- a/prepare/tests/test_vk_gmem_pages.py
++++ b/prepare/tests/test_vk_gmem_pages.py
+@@ -16,7 +16,7 @@
+ from spv_locals import promote_locals
+ from spv_module import Module, OP_BITCAST, OP_COMPOSITE_CONSTRUCT, OP_FUNCTION_CALL, OP_IADD, OP_SELECT, OP_TYPE_INT, OP_TYPE_VECTOR
+ from test_vk_gmem_cache import M, SHADER, run  # noqa: E402
+-from test_vk_gmem_helpers import pool_table  # noqa: E402
++from test_vk_gmem_helpers import GMEM_MASK, pool_table  # noqa: E402
+ INCLUDES = [f'-I{Path(__file__).resolve().parents[2] / d}' for d in ('runtime', '.')]   # where the C sources' includes start
+ 
+ MASK = (1 << 64) - 1
+@@ -120,7 +120,7 @@
+         new = self.rewrite(m, (2, 16))
+         for base in (0, 2**32 - 4096, 2**64 - 4096):
+             self.compare(m, new, table_at(base), (base + i*4096 + off for i in range(8) for off in (0, 60, 120, 4092)))
+-        table, pools, _ = pool_table(8191)
++        table, pools, _ = pool_table(GMEM_MASK)
+         self.compare(m, new, table, (row[0] + off for row in pools[-2:] for off in (-8, 60, 4092)))
+ 
+     def test_loop_carried_signed_base(self):
+--- a/prepare/tests/vka_replay/tbuf.c
++++ b/prepare/tests/vka_replay/tbuf.c
+@@ -14,12 +14,15 @@
+ 
+ enum { MAXH = 64 };
+ #define MIB (1ull << 20)
+-static uint64_t frame;
++static uint64_t frame, map_gen, mem_gen, deferred;
++static int sparse_mode, ncopy, nclear, nbar;
++uint64_t vka_mem_gen(void) { return mem_gen; }
++uint64_t nvn_sparse_gen(void) { return map_gen; }
+ static int format = NVN_FORMAT_R32UI;
+ uint64_t vka_frame(void) { return frame; }
+ uint64_t vka_rp_sub(void) { return frame; }
+ uint64_t vka_fence_last(void) { return 7; }
+-int vka_ub_overlaps(uint64_t addr, uint64_t len) { return 0; }
++int vka_ub_overlaps(uint64_t addr, uint64_t len) { return deferred && addr <= deferred && deferred < addr + len; }
+ int vka_tex_id_is_buffer(int id) { return id > 0; }
+ int vka_tex_id_buffer(int id, uint64_t *addr, uint32_t *elems, int *fmt) {
+     *addr = 0x10000ull * id;
+@@ -33,14 +36,29 @@
+     return 1;
+ }
+ uint64_t vka_buffer_run(uint64_t a, uint64_t n, VkBuffer *b, VkDeviceSize *o, uint64_t *p) {
++    if (sparse_mode) {
++        uint64_t at = a - 0x70000, end;
++        if (sparse_mode == 2 || (at >= 64 && at < 128)) return 0;
++        end = at < 64 ? 64 : 448;
++        if (at >= end) return 0;
++        *b = (VkBuffer)(uintptr_t)(at < 64 ? 1 : 2);
++        *o = at < 64 ? at : at - 128;
++        if (p) *p = (at < 64 ? 0x900000 : 0xa00000) + *o;
++        return n < end - at ? n : end - at;
++    }
+     *b = (VkBuffer)(uintptr_t)1;
+     *o = 0;
+     if (p) *p = a;
+     return n;
+ }
++uint64_t nvn_sparse_hole_run(uint64_t a, uint64_t n) {
++    if (sparse_mode == 2) return n;
++    if (sparse_mode == 1 && a >= 0x70040 && a < 0x70080) return n < 0x70080 - a ? n : 0x70080 - a;
++    return 0;
++}
+ void vka_mem_describe(uint64_t a, char *out, size_t n) { abort(); }
+ uint32_t vka_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid) { return 0; }
+-void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) { assert(cb); }
++void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) { assert(cb); nbar++; }
+ 
+ static uintptr_t made; static uint64_t size_of[MAXH], held, short_by, spare_mib, after_fence; static int gone[MAXH], binds, no_mem;
+ static VkResult create_image(VkDevice d, const VkImageCreateInfo *c, const VkAllocationCallbacks *a, VkImage *o) {
+@@ -52,7 +70,19 @@
+ static void destroy_image(VkDevice d, VkImage i, const VkAllocationCallbacks *a) { assert(!gone[(uintptr_t)i]); gone[(uintptr_t)i] = 1; }
+ static void barrier(VkCommandBuffer cb, VkPipelineStageFlags s, VkPipelineStageFlags t, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b,
+                     uint32_t ni, const VkImageMemoryBarrier *i) {}
+-static void copy(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r) {}
++static void copy(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r) {
++    if (sparse_mode) {
++        assert(nclear > 0 && nbar >= 2 && n == 1);
++        if ((uintptr_t)b == 1) assert(r->imageOffset.x == 0 && r->imageExtent.width == 16);
++        else { assert((uintptr_t)b == 2); assert(r->imageOffset.x == 32 && r->imageExtent.width == 80); }
++    }
++    ncopy++;
++}
++static void clear(VkCommandBuffer cb, VkImage i, VkImageLayout l, const VkClearColorValue *z, uint32_t n, const VkImageSubresourceRange *r) {
++    assert(cb && i && l == VK_IMAGE_LAYOUT_GENERAL && n == 1 && r->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT);
++    assert(!z->uint32[0] && !z->uint32[1] && !z->uint32[2] && !z->uint32[3]);
++    nclear++;
++}
+ // The shared image memory as its callers see it (vka_imgmem.c): memory of the kind made from the game's storage, given back after vkDestroyImage. An image's memory is
+ // a run of 256-byte units in a block, or (spare_mib) an allocation of its own that held another image before and is larger than asked
+ static uint64_t holds_of(const vka_imem *m) { return m->blk ? m->units * 256ull : m->size; }
+@@ -166,9 +196,36 @@
+     gpu_done(); assert(held == 5 * MIB && binds == (int)made);
+ }
+ 
++static void sparse(void) {
++    V.props.limits.maxImageDimension1D = V.props.limits.maxImageDimension2D = 16384;
++    vk = (vka_fns){.vkCreateImage=create_image, .vkGetImageMemoryRequirements=requirements, .vkCreateImageView=create_view,
++        .vkDestroyImageView=check_destroy_view, .vkDestroyImage=destroy_image, .vkCmdPipelineBarrier=barrier,
++        .vkCmdCopyBufferToImage=copy, .vkCmdClearColorImage=clear};
++    frame = 10; sparse_mode = 1;
++    read_tex(7);
++    timg *x = img_of(7);
++    assert(x->plan.count == 2 && x->plan.holes == 64 && ncopy == 2 && nclear == 1 && nbar == 3);
++    assert(!vka_tbuf_pending(7, 1));
++    deferred = 0xa00008;
++    assert(vka_tbuf_pending(7, 1));
++    deferred = 0x900008; assert(vka_tbuf_pending(7, 5)); // native view's deferred write
++    deferred = 0;
++    vka_tbuf_wrote(0x800000, 4); assert(!vka_tbuf_pending(7, 1)); // disjoint physical write
++    vka_tbuf_wrote(0xa00008, 4); assert(vka_tbuf_pending(7, 1));  // actual alias
++    read_tex(7); assert(ncopy == 4 && nclear == 2);
++    map_gen++; sparse_mode = 2; // all pages unmapped in the same submission
++    assert(vka_tbuf_pending(7, 1) && !vka_tbuf_image_view_format(7, 1, NULL));
++    read_tex(7); assert(ncopy == 4 && nclear == 3 && !x->plan.count && x->plan.holes == 448);
++    map_gen++; sparse_mode = 1;
++    read_tex(7); assert(ncopy == 6 && nclear == 4 && x->plan.count == 2);
++    mem_gen++; assert(vka_tbuf_pending(7, 1));
++    img_drop(0); gpu_done(); assert(!held);
++}
++
+ int main(int argc, char **argv) {
+     assert(argc == 2);
+     if (!strcmp(argv[1], "numeric")) numeric();
+     else if (!strcmp(argv[1], "limits")) limits();
++    else if (!strcmp(argv[1], "sparse")) sparse();
+     else abort();
+ }
+--- a/runtime/gpu/dmsh_abi.h
++++ b/runtime/gpu/dmsh_abi.h
+@@ -73,9 +73,10 @@
+ // Raw global memory: the translator reserves that table as a storage buffer under this constant buffer slot, which no game has (Ryujinx GlobalToStorage.GmemMapCbSlot), finds the pool
+ // holding an address by a binary search over the table's starts and accesses the address plus the pool's delta through a physical storage buffer pointer
+ #define DMSH_GMEM_MAP_CB_SLOT 0xFF
+-#define DMSH_GMEM_MAP_ENTRIES 8192       // entries of the table (GlobalToStorage.GmemMapLog2 = 13), sorted by start: entry 0 is empty (start 0, end 0) and unused entries start at ~0
++#define DMSH_GMEM_MAP_ENTRIES 16384      // entries of the table (GlobalToStorage.GmemMapLog2 = 14), sorted by start: entry 0 is empty (start 0, end 0) and unused entries start at ~0
++#define DMSH_GMEM_MAP_INDEX_BITS 14     // log2 of the entry count; low bits of the hint word
+ #define DMSH_GMEM_MAP_ENTRY 32           // bytes of an entry: start, end (exclusive) and delta (the pool's GPU address minus its guest address), 64 bits each, then a 32-bit lookup hint and 4 bytes of padding
+-#define DMSH_GMEM_HINT_SHIFT 21          // the hint in entry (chunk & (entries - 1)) names the entry that holds all of this 2 MiB guest chunk: chunk in the high bits, entry index in the low 13, 0 = none. Tagged, so a colliding chunk searches
++#define DMSH_GMEM_HINT_SHIFT 21          // the hint in entry (chunk & (entries - 1)) names the entry that holds all of this 2 MiB guest chunk: chunk in the high bits, entry index in the low 14, 0 = none. Tagged, so a colliding chunk searches
+ // Where such a store or atomic lands is known only when the GPU runs it, so each one also sets the bit of its table entry in a write log, reserved under the same slot at offset 1
+ // (Ryujinx GlobalToStorage.GmemLogCbOffset): a bitmap of the entries of the table bound beside it, bit i in 32-bit word i / 32. The host learns the pools from it
+ #define DMSH_KIND_GMEM_LOG "gmem_log"    // that write log: the host gives each draw or dispatch its own, cleared
+--- a/runtime/gpu/nvn_sparse.c
++++ b/runtime/gpu/nvn_sparse.c
+@@ -204,6 +204,26 @@
+ uint64_t nvn_sparse_buffer_run(uint64_t a, uint64_t n, uint64_t *physical) {
+     return sparse_buffer_run(a, n, physical);
+ }
++// Unlike a failed Vulkan buffer lookup, a hole has no mapped physical backing.
++// Walk whole absent leaves / consecutive null pages, stopping at the pool end.
++uint64_t nvn_sparse_hole_run(uint64_t a, uint64_t n) {
++    uint64_t run = 0;
++    pthread_mutex_lock(&g_vp_mu);
++    const struct vpool *v = vpool_at(NULL, a);
++    if (v) {
++        uint64_t o = a - (uintptr_t)v->base, end = v->len < v->size ? v->len : v->size;
++        if (n > end - o) n = end - o;
++        while (run < n) {
++            uint64_t at = o + run;
++            const vpte *e = vpt_get(v, at);
++            if (e && e->phys) break;
++            uint64_t k = vpt_run(v, at) - (at & 4095);
++            run += k < n - run ? k : n - run;
++        }
++    }
++    pthread_mutex_unlock(&g_vp_mu);
++    return run;
++}
+ // Every run of consecutive mapped pages in the sparse pools, by virtual address: rows of {virtual address, physical address, bytes}.
+ // → the number of runs, which may be more than the cap rows filled
+ int nvn_sparse_runs(uint64_t (*rows)[3], int cap) {
+--- a/runtime/gpu/nvn_sparse.h
++++ b/runtime/gpu/nvn_sparse.h
+@@ -39,6 +39,8 @@
+ int nvn_host_readable(uint64_t a, uint64_t n);
+ int nvn_sparse_alias(uint64_t lo, uint64_t hi);
+ uint64_t nvn_sparse_buffer_run(uint64_t a, uint64_t n, uint64_t *physical);
++// Length of a genuine unmapped run, 0 outside a sparse pool or on a mapped page.
++uint64_t nvn_sparse_hole_run(uint64_t a, uint64_t n);
+ int nvn_sparse_runs(uint64_t (*rows)[3], int cap);
+ int nvn_geometry_rows(uint64_t addr, uint64_t (*rows)[2], unsigned cap, unsigned *holes, unsigned *mask);
+ uint64_t nvn_geometry_window(uint64_t a, uint64_t n, unsigned *runs, uint64_t *cold,
+--- a/runtime/tests/Makefile
++++ b/runtime/tests/Makefile
+@@ -170,6 +170,7 @@
+ 	$(B)/t_android_placefail
+ 	$(B)/t_android_rplist
+ 	$(B)/t_android_gmem
++	$(B)/t_android_tbuf_plan
+ 	$(B)/t_android_vdef
+ 	$(B)/t_android_fpenv
+ 	$(B)/t_android_soft
+@@ -642,7 +643,7 @@
+ 	LLVM_PROFILE_FILE="$(call cov_profile,$(B)/cov)" $(MAKE) -i B=$(B)/cov SAN="$(COV_FLAGS)" run
+ 	@$(call cov_export,$(B)/cov)
+ # The Android host's pure parts (runtime): resampler, channel map, SPS size, MediaCodec picture layouts; gamepad / touch / sensor mapping
+-run: $(B)/t_android_av1_slow $(B)/t_android_codec_lost $(B)/t_android_aac_lost $(B)/t_android_staging $(B)/t_android_av $(B)/t_android_input $(B)/t_android_joypair $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_hwm $(B)/t_android_zshare $(B)/t_android_texlimit $(B)/t_android_tstick $(B)/t_android_present_handoff $(B)/t_android_lowram $(B)/t_android_livemap $(B)/t_android_smap $(B)/t_android_mapbudget $(B)/t_android_rsslog $(B)/t_android_hostmem $(B)/t_android_psogate $(B)/t_android_hangparts $(B)/t_android_wbfollow $(B)/t_android_pckeep $(B)/t_android_pwlist $(B)/t_android_placesoon $(B)/t_android_bigahead $(B)/t_android_fmtlist $(B)/t_android_place $(B)/t_android_ovl $(B)/t_android_pace $(B)/t_android_tick $(B)/t_lse_unaligned $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_vdef $(B)/t_android_fpenv $(B)/t_android_soft $(B)/t_android_chunk $(B)/t_android_qsched $(B)/t_android_poolslot $(B)/t_android_prepass $(B)/t_android_tlsig $(B)/t_android_texown $(B)/t_android_gbar $(B)/t_android_memu $(B)/t_android_memu_occ $(B)/t_android_auto $(B)/t_log_groups $(B)/t_android_layerreq $(B)/t_android_driverpath $(B)/t_android_placefail $(B)/t_android_rplist $(B)/t_android_quad_ind
++run: $(B)/t_android_av1_slow $(B)/t_android_codec_lost $(B)/t_android_aac_lost $(B)/t_android_staging $(B)/t_android_av $(B)/t_android_input $(B)/t_android_joypair $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_hwm $(B)/t_android_zshare $(B)/t_android_texlimit $(B)/t_android_tstick $(B)/t_android_present_handoff $(B)/t_android_lowram $(B)/t_android_livemap $(B)/t_android_smap $(B)/t_android_mapbudget $(B)/t_android_rsslog $(B)/t_android_hostmem $(B)/t_android_psogate $(B)/t_android_hangparts $(B)/t_android_wbfollow $(B)/t_android_pckeep $(B)/t_android_pwlist $(B)/t_android_placesoon $(B)/t_android_bigahead $(B)/t_android_fmtlist $(B)/t_android_place $(B)/t_android_ovl $(B)/t_android_pace $(B)/t_android_tick $(B)/t_lse_unaligned $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_tbuf_plan $(B)/t_android_vdef $(B)/t_android_fpenv $(B)/t_android_soft $(B)/t_android_chunk $(B)/t_android_qsched $(B)/t_android_poolslot $(B)/t_android_prepass $(B)/t_android_tlsig $(B)/t_android_texown $(B)/t_android_gbar $(B)/t_android_memu $(B)/t_android_memu_occ $(B)/t_android_auto $(B)/t_log_groups $(B)/t_android_layerreq $(B)/t_android_driverpath $(B)/t_android_placefail $(B)/t_android_rplist $(B)/t_android_quad_ind
+ $(B)/t_android_av: t_android_av.c ../media/av_android.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined $(WEAK_HOST) -o $@ t_android_av.c
+ CODEC_LOST = t_android_codec_lost.c $(MOVIE_SRC) ../media/av_android.h $(MEDIA_STUB)
+@@ -1065,3 +1066,6 @@
+ 	$(CLANG) $(ARM32_GFX_FLAGS) -o $@ t_arm32_load.c arm32_program/draw.c $(ARM32_SRC) ../guest/hle_svc.c ../guest/hle_thread.c ../guest/thread.c ../guest/entry.S $(B)/arm32_gfx/*.o $(B)/arm32_gfx/no_backend.s -framework CoreFoundation
+ $(B)/t_arm32_load: t_arm32_load.c ../guest/hle.c ../guest/loader.c ../guest/hle_ro.c ../services/hle_sf.c ../media/audren_service.h ../guest/arm32_hooks.h ../guest/arm32_bridge.h ../guest/arm32_custom.h arm32_program/film.c $(MOVIE_DEPS) $(ARM32_SRC) ../guest/hle_svc.c ../guest/hle_thread.c ../guest/thread.c ../guest/entry.S ../guest/arm32.h ../guest/hle.h ../base/dm.h $(B)/arm32_program/kinds.c $(GAME_H) | $(B)
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -Wno-deprecated-declarations -I$(B)/arm32_program $(GINC) $(MOVIE_INC) -Wno-tautological-compare -Wl,-dead_strip -o $@ t_arm32_load.c arm32_program/film.c $(MOVIE_SRC) $(ARM32_SRC) ../guest/hle_svc.c ../guest/hle_thread.c ../guest/thread.c ../guest/entry.S ../gen/vpx/libvpx.a
++
++$(B)/t_android_tbuf_plan: t_android_tbuf_plan.c $(VKA)/vka_tbuf_plan.h | $(B)
++	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I../../third_party/vulkan-headers/include -o $@ t_android_tbuf_plan.c
+--- a/runtime/tests/t_android_gmem.c
++++ b/runtime/tests/t_android_gmem.c
+@@ -1,6 +1,6 @@
+ // Raw global memory's pool table (vka_gmem.h; vka_draw.c gmem_map, vka_mem.c vka_mem_sink) read as the translator's helper reads it (GlobalToStorage.cs
+-// TryGenerateRawStorageOp: the 2 MiB chunk's hint in word 6 of entry chunk & 8191, else the 13-step binary search, then the inPool check). The hints never touch
+-// entry 0, whose words 6 and 7 are the sink (c = 8192, 16384, ... overwrote its low word), an 8 KiB-aligned sink never reads as a hint, an unused entry's word 6 is
++// TryGenerateRawStorageOp: the 2 MiB chunk's hint in word 6 of entry chunk & (N - 1), else the full binary search, then the inPool check). The hints never touch
++// entry 0, whose words 6 and 7 are the sink (c = 8192, 16384, ... overwrote its low word), an table-size-aligned sink never reads as a hint, an unused entry's word 6 is
+ // no hint, and every address of 600 pools (past the 64 a 6-step search found) finds its own pool, by hint or by search
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -38,16 +38,16 @@
+ 
+ int main(void) {
+     static uint64_t lo[POOLS], hi[POOLS];
+-    // pools of 6 MiB every 16 MiB from 1 GiB (to about 10 GiB), the last one at 16 GiB
++    // pools of 6 MiB every 16 MiB from 1 GiB (to about 10 GiB), the last one at the first chunk mapping to entry zero
+     for (int i = 0; i < POOLS; i++) { lo[i] = (1ull << 30) + (uint64_t)i * (16ull << 20); hi[i] = lo[i] + (6ull << 20); }
+-    lo[POOLS - 1] = 8192ull << DMSH_GMEM_HINT_SHIFT; hi[POOLS - 1] = lo[POOLS - 1] + (8ull << 20);   // one holding chunk 8192 whole (entry 0's slot)
++    lo[POOLS - 1] = (uint64_t)N << DMSH_GMEM_HINT_SHIFT; hi[POOLS - 1] = lo[POOLS - 1] + (8ull << 20);   // one holding chunk N whole (entry 0's slot)
+     CHECK(lo[POOLS - 2] < lo[POOLS - 1], "sorted by start");
+     uint64_t sink = vka_gmem_sink_at(0x7f3a12345000ull);
+-    CHECK(sink % VKA_GMEM_SINK_ALIGN == 0 && sink >= 0x7f3a12345000ull && sink + 16 <= 0x7f3a12345000ull + 2 * VKA_GMEM_SINK_ALIGN, "the sink inside its 16 KiB, 8 KiB aligned (%llx)", (unsigned long long)sink);
++    CHECK(sink % VKA_GMEM_SINK_ALIGN == 0 && sink >= 0x7f3a12345000ull && sink + 16 <= 0x7f3a12345000ull + 2 * VKA_GMEM_SINK_ALIGN, "the sink inside its buffer, aligned (%llx)", (unsigned long long)sink);
+     make(lo, hi, POOLS, sink);
+     uint64_t got; memcpy(&got, table + 24, 8);
+     CHECK(got == sink, "entry 0's words 6 and 7 are still the sink (%llx, not %llx): no hint was written there", (unsigned long long)got, (unsigned long long)sink);
+-    CHECK(vka_gmem_hint_entry(8192) == 0 && vka_gmem_hint_entry(16384) == 0 && vka_gmem_hint_entry(8193) == 1, "chunks 8192, 16384 map to entry 0");
++    CHECK(vka_gmem_hint_entry(N) == 0 && vka_gmem_hint_entry(2 * N) == 0 && vka_gmem_hint_entry(N + 1) == 1, "chunks N, 2*N map to entry 0");
+     // every address of every pool: its own pool; just past each: none
+     int hinted = 0, searched = 0;
+     for (int i = 0; i < POOLS; i++) {
+@@ -59,15 +59,40 @@
+         int h; CHECK(lookup(hi[i], &h) == 0, "the end of pool %d is in no pool", i);
+     }
+     CHECK(hinted > 0 && searched > 0, "both paths taken (%d by hint, %d by search)", hinted, searched);
+-    { int h; uint32_t e = lookup(lo[POOLS - 1] + 4096, &h); CHECK(e == POOLS && !h, "chunk 8192: no hint (the sink's word), found by the search (%u)", e); }
+-    { int h; CHECK(lookup(0xFFFFE00000ull, &h) == 0 && !h, "chunk 2^19 - 1 (an unused entry's word 6 was ~0): no hint, no pool"); }
++    { int h; uint32_t e = lookup(lo[POOLS - 1] + 4096, &h); CHECK(e == POOLS && !h, "chunk N: no hint (the sink's word), found by the search (%u)", e); }
++    { int h; CHECK(lookup(((1ull << (32 - VKA_GMEM_INDEX_BITS)) - 1) << DMSH_GMEM_HINT_SHIFT, &h) == 0 && !h, "highest taggable chunk (an unused entry's word 6 was ~0): no hint, no pool"); }
+     CHECK(lookup(0, &(int){0}) == 0, "address 0: entry 0, which holds nothing");
+-    // a sink that is not aligned would read as a hint for chunk 8192 when its tag matches; an aligned one never names an entry
++    // a sink that is not aligned would read as a hint for chunk N when its tag matches; an aligned one never names an entry
+     for (uint64_t raw = 0x100000000ull; raw < 0x100000000ull + (1ull << 26); raw += 4096 * 7) {
+         uint32_t s = (uint32_t)vka_gmem_sink_at(raw);
+         CHECK((s & (N - 1)) == 0, "sink %llx: its low word names entry %u", (unsigned long long)vka_gmem_sink_at(raw), s & (N - 1));
+     }
++    // Full capacity: tiny sparse runs with no whole-chunk hint, including indices above 8191.
++    // This catches a host table or shader search that still stops at the old limit.
++    static uint64_t many_lo[N - 1], many_hi[N - 1];
++    CHECK(N >= 16384, "the table must be at least twice the old capacity");
++    for (int i = 0; i < N - 1; i++) {
++        many_lo[i] = (1ull << 30) + (uint64_t)i * 0x20000;
++        many_hi[i] = many_lo[i] + 0x10000;
++    }
++    // Last two entries at the hint-address boundary; a high address must still search.
++    uint64_t tag_end = 1ull << (32 + DMSH_GMEM_HINT_SHIFT - VKA_GMEM_INDEX_BITS);
++    many_lo[N - 3] = tag_end - (1ull << DMSH_GMEM_HINT_SHIFT);
++    many_hi[N - 3] = tag_end;
++    many_lo[N - 2] = tag_end;
++    many_hi[N - 2] = tag_end + (1ull << DMSH_GMEM_HINT_SHIFT);
++    make(many_lo, many_hi, N - 1, sink);
++    for (int i = 0; i < N - 1; i++) {
++        int h;
++        CHECK(lookup(many_lo[i], &h) == (uint32_t)i + 1, "full table entry %d start", i + 1);
++        CHECK(lookup(many_hi[i] - 4, &h) == (uint32_t)i + 1, "full table entry %d end", i + 1);
++        if (i < N - 3) CHECK(lookup(many_hi[i], &h) == 0 && !h, "hole after entry %d", i + 1);
++    }
++    { int h; CHECK(lookup(many_lo[N - 3], &h) == N - 2 && h, "highest taggable chunk"); }
++    { int h; CHECK(lookup(many_lo[N - 2], &h) == N - 1 && !h, "address past tag limit, still searched"); }
++    memcpy(&got, table + 24, 8);
++    CHECK(got == sink, "full table preserved sink");
+     if (fails) { printf("t_android_gmem: %d failures\n", fails); return 1; }
+-    printf("t_android_gmem: ok (%d addresses by hint, %d by search, %d pools)\n", hinted, searched, POOLS);
++    printf("t_android_gmem: ok (%d addresses by hint, %d by search, %d pools; full table also checked)\n", hinted, searched, POOLS);
+     return 0;
+ }
+--- /dev/null
++++ b/runtime/tests/t_android_tbuf_plan.c
+@@ -0,0 +1,96 @@
++// CPU-side coverage of the exact copy planner used by vka_tbuf_refresh.
++#include <assert.h>
++#include <stdio.h>
++#include <vulkan/vulkan_core.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++enum { ROW = 16384 };
++#define MIB (1ull << 20)
++#define BASE 0x75c2206000ull
++#define TOTAL (40 * MIB)
++typedef struct { uint64_t at, end, phys, off; int mapped; } span;
++static span spans[32];
++static int ns;
++
++static span *find(uint64_t a) {
++    if (a < BASE || a - BASE >= TOTAL) return NULL;
++    for (int i = 0; i < ns; i++) if (a - BASE >= spans[i].at && a - BASE < spans[i].end) return &spans[i];
++    return NULL;
++}
++static uint64_t vka_buffer_run(uint64_t a, uint64_t len, VkBuffer *b, VkDeviceSize *off, uint64_t *phys) {
++    span *s = find(a);
++    if (!s || s->mapped != 1) return 0;
++    uint64_t pos = a - BASE, d = pos - s->at, n = s->end - pos;
++    *b = (VkBuffer)(uintptr_t)(s - spans + 1); *off = s->off + d; *phys = s->phys + d;
++    return n < len ? n : len;
++}
++static uint64_t nvn_sparse_hole_run(uint64_t a, uint64_t len) {
++    span *s = find(a);
++    if (!s || s->mapped) return 0;
++    uint64_t n = s->end - (a - BASE);
++    return n < len ? n : len;
++}
++#include "vulkan/vka_tbuf_plan.h"
++
++static void check_regions(const tb_piece *p, uint32_t w) {
++    VkBufferImageCopy r[3];
++    unsigned n = tb_copy_regions(p, 4, w, r);
++    assert(n >= 1 && n <= 3);
++    uint64_t at = p->at, off = p->off;
++    for (unsigned i = 0; i < n; i++) {
++        uint64_t x = (uint32_t)r[i].imageOffset.x, y = (uint32_t)r[i].imageOffset.y;
++        uint64_t rw = r[i].imageExtent.width, rh = r[i].imageExtent.height;
++        assert((y * w + x) * 4 == at && r[i].bufferOffset == off);
++        assert(rw && rh && x + rw <= w && (rh == 1 || (!x && rw == w)));
++        assert(!r[i].bufferRowLength && !r[i].bufferImageHeight);
++        at += rw * rh * 4; off += rw * rh * 4;
++    }
++    assert(at == p->at + p->bytes && off == p->off + p->bytes);
++}
++
++int main(void) {
++    // Same 10,485,760 R32UI elements (40 MiB) as the reported failure.
++    // Recreate an unmapped head, disjoint runs, internal holes, a tail.
++    ns = 20;
++    for (int i = 0; i < ns; i++) {
++        uint64_t a = i * 2 * MIB, b = (i + 1) * 2 * MIB;
++        if (i) a += 0x1000;
++        if (i + 1 < ns) b += 0x1000;
++        spans[i] = (span){a, b, 0x40000000ull + (uint64_t)i * 4 * MIB, 0x2000, i % 4 != 0 && i != ns - 1};
++    }
++    tb_plan p = {0};
++    assert(tb_plan_make(&p, BASE, TOTAL, 4) == 1 && p.count > 8 && p.holes && p.mapped);
++    uint64_t accounted = p.holes;
++    const tb_piece *x = tb_pieces(&p);
++    for (size_t i = 0; i < p.count; i++) {
++        span *s = find(BASE + x[i].at);
++        assert(s && s->mapped && x[i].bytes == s->end - s->at && x[i].phys == s->phys);
++        check_regions(&x[i], ROW); accounted += x[i].bytes;
++        assert(tb_plan_overlaps(&p, x[i].phys + x[i].bytes - 4, 4));
++    }
++    assert(accounted == TOTAL && !tb_plan_overlaps(&p, 0x12340000, 4));
++    tb_plan_free(&p);
++    // A mapped page with no Vulkan placement is NOT a genuine hole.
++    spans[5].mapped = 2;
++    assert(tb_plan_make(&p, BASE, TOTAL, 4) == 0);
++    tb_plan_free(&p);
++    // Entirely unmapped range is a valid zero image, not an error.
++    ns = 1; spans[0] = (span){0, TOTAL, 0, 0, 0};
++    assert(tb_plan_make(&p, BASE, TOTAL, 4) == 1 && !p.count && p.holes == TOTAL);
++    tb_plan_free(&p);
++    // The normal path: one contiguous buffer, no clear, no heap allocation.
++    spans[0] = (span){0, TOTAL, BASE, 0, 1};
++    assert(tb_plan_make(&p, BASE, 65540, 4) == 1 && p.count == 1 && !p.many && !p.holes && !p.mapped);
++    check_regions(tb_pieces(&p), ROW);
++    tb_plan_free(&p);
++    assert(tb_plan_make(&p, BASE, 32, 4) == 1);
++    check_regions(tb_pieces(&p), 8); // one-dimensional image
++    tb_plan_free(&p);
++    spans[0].off = 2;
++    assert(tb_plan_make(&p, BASE, 32, 4) == -1);
++    tb_plan_free(&p);
++    assert(!tb_plan_make(&p, UINT64_MAX - 3, 8, 4));
++    puts("t_android_tbuf_plan: ok (40 MiB sparse texture, row boundaries, holes, unplaced, dense and 1D)");
++    return 0;
++}
+--- a/runtime/tests/test_vka_sparse_buffers.py
++++ b/runtime/tests/test_vka_sparse_buffers.py
+@@ -751,7 +751,7 @@
+ #define die(...) abort()
+ static int reds;
+ #define VRED_ONCE(...) (reds++)
+-#define DMSH_GMEM_MAP_ENTRIES 16
++#include "gpu/dmsh_abi.h"
+ typedef void pool_t;
+ typedef struct { uintptr_t lo, hi; uint64_t bda; } seg_t;
+ static seg_t g_sg[3];
+@@ -761,10 +761,12 @@
+         code = code.replace("typedef void pool_t;", "typedef void pool_t;\n" + structures)
+         code += sparse[sparse.index("static const vpte *vpt_get("):sparse.index("int vpool_map(")]
+         code += function(sparse, "int nvn_sparse_runs(")
++        code += function(sparse, "static struct vpool *vpool_at(")
++        code += function(sparse, "uint64_t nvn_sparse_hole_run(")
+         code += "\nuint64_t nvn_sparse_gen(void) { return atomic_load(&g_vp_gen); }\n"
+         code += take('runtime/vulkan/vka_mem.c', 'sg_find') + take('runtime/vulkan/vka_mem.c', 'vka_mem_chunks')
+         code += r"""
+-static uint64_t lo[16], hi[16], bda[16];
++static uint64_t lo[DMSH_GMEM_MAP_ENTRIES], hi[DMSH_GMEM_MAP_ENTRIES], bda[DMSH_GMEM_MAP_ENTRIES];
+ static uint64_t device(uint64_t a, int n) { for (int i = 0; i < n; i++) if (a >= lo[i] && a < hi[i]) return bda[i] + (a - lo[i]); return 0; }
+ int main(void) {
+     // Two physical pools placed at 0x100000 (4 pages) and 0x104000 (2 pages, another device address), a third above the reservations.
+@@ -784,6 +786,13 @@
+     vpt_set(&v[1], 0x0, 0x3000, (uint8_t *)0x105000);        // one page placed, two not yet
+     int n = vka_mem_chunks(lo, hi, bda, 15);
+     assert(n == 7);
++    assert(nvn_sparse_hole_run(a, 0x10000) == 0x1000);
++    assert(!nvn_sparse_hole_run(a + 0x1000, 0x10000)); // mapped
++    assert(nvn_sparse_hole_run(a + 0x6004, 0x400000) == 0x400000 - 0x6004);
++    assert(!nvn_sparse_hole_run(b + 0x1000, 0x1000)); // mapped but not placed
++    assert(nvn_sparse_hole_run(a + 0xffff00, 0x1000) == 0x100); // reservation end
++    assert(!nvn_sparse_hole_run(0x100000, 0x1000)); // not a sparse pool
++
+     for (int i = 1; i < n; i++) assert(hi[i - 1] <= lo[i]);   // sorted and disjoint: the shader searches it
+     assert(device(0x100040, n) == 0xA0000040 && device(0x90000000, n) == 0xC0000000);
+     assert(!device(a, n) && device(a + 0x1000, n) == 0xA0001000 && device(a + 0x3ffc, n) == 0xA0003ffc);
+@@ -796,13 +805,35 @@
+     // Out of entries: every placed segment stays, some virtual runs do not, and it is reported.
+     n = vka_mem_chunks(lo, hi, bda, 4);
+     assert(n == 4 && reds && device(0x100000, n) && device(0x104000, n) && device(0x90000000, n));
++    // More than 8192 disjoint sparse runs, all aliasing one placed physical page.
++    // Exercise the actual producer, not just a table constructed by the test.
++    enum { BIG_RUNS = 9000, EXTRA_RUNS = 17000 };
++    static vpte *many_pages[(EXTRA_RUNS * 0x2000 + 0x1fffff) >> 21];
++    struct vpool big = {0};
++    big.base = (uint8_t *)(uintptr_t)a;
++    big.len = big.size = EXTRA_RUNS * 0x2000;
++    big.pt = many_pages;
++    g_vp[0] = &big; g_nvp = 1;
++    for (int i = 0; i < BIG_RUNS; i++)
++        vpt_set(&big, (uint64_t)i * 0x2000, 0x1000, (uint8_t *)0x100000);
++    reds = 0;
++    n = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
++    assert(n == BIG_RUNS + 3 && !reds);
++    assert(device(a + (BIG_RUNS - 1) * 0x2000 + 8, n) == 0xA0000008);
++    assert(!device(a + 0x1000, n));
++    for (int i = BIG_RUNS; i < EXTRA_RUNS; i++)
++        vpt_set(&big, (uint64_t)i * 0x2000, 0x1000, (uint8_t *)0x100000);
++    n = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
++    assert(n == DMSH_GMEM_MAP_ENTRIES - 1 && reds);
++    assert(device(0x90000000, n) == 0xC0000000); // placed segments still survive overflow
++
+ }
+ """
+         with tempfile.TemporaryDirectory() as tmp:
+             source = Path(tmp) / "table.c"
+             source.write_text(code)
+             exe = source.with_suffix("")
+-            subprocess.run(["cc", "-std=gnu11", "-Werror", "-fsanitize=address,undefined", "-pthread", source, "-o", exe], check=True)
++            subprocess.run(["cc", "-std=gnu11", "-Werror", "-fsanitize=address,undefined", "-pthread", *INCLUDES, source, "-o", exe], check=True)
+             subprocess.run([exe], check=True)
+ 
+     def test_buffer_address_places_its_pages(self):
+--- a/runtime/tests/test_vka_texture_replay.py
++++ b/runtime/tests/test_vka_texture_replay.py
+@@ -2053,6 +2053,9 @@
+     def test_buffer_images_drop_move_and_limits(self):
+         run_replay("tbuf", "limits")
+ 
++    def test_buffer_image_sparse_refresh(self):
++        run_replay("tbuf", "sparse")
++
+     def test_rotating_direct_pools(self):
+         code = r"""
+ #include <assert.h>
+--- a/runtime/vulkan/vka_drawbind.c
++++ b/runtime/vulkan/vka_drawbind.c
+@@ -333,12 +333,14 @@
+     static int span = -1; if (span < 0) span = VKA_ENV("DM_VK_GMEM_REACH", 0);
+     if (span <= 0) return;
+     static uint64_t lo[DMSH_GMEM_MAP_ENTRIES], hi[DMSH_GMEM_MAP_ENTRIES], bda[DMSH_GMEM_MAP_ENTRIES];
+-    static uint32_t slot[DMSH_GMEM_MAP_ENTRIES];   // the hint each slot holds as gmem_map writes it: chunk << 13 | entry
++    static uint32_t slot[DMSH_GMEM_MAP_ENTRIES];   // the hint each slot holds as gmem_map writes it: chunk << index_bits | entry
+     int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
+     memset(slot, 0, sizeof slot);
+     for (int i = 0; i < k; i++) {
+         uint64_t sz = 1ull << DMSH_GMEM_HINT_SHIFT, first = (lo[i] + sz - 1) >> DMSH_GMEM_HINT_SHIFT, last = hi[i] >> DMSH_GMEM_HINT_SHIFT;
+-        for (uint64_t c = first; c < last && c < (1ull << (32 - 13)); c++) slot[c % DMSH_GMEM_MAP_ENTRIES] = (uint32_t)(c << 13 | (unsigned)(i + 1));
++        for (uint64_t c = first; c < last && c < (1ull << (32 - VKA_GMEM_INDEX_BITS)); c++) {
++            uint32_t e = vka_gmem_hint_entry(c); if (e) slot[e] = (uint32_t)(c << VKA_GMEM_INDEX_BITS | (unsigned)(i + 1));
++        }
+     }
+     #define SEG(a, out) do { int l_ = 0, h_ = k - 1; out = -1; while (l_ <= h_) { int m_ = (l_ + h_) / 2; if ((a) < lo[m_]) h_ = m_ - 1; else if ((a) >= hi[m_]) l_ = m_ + 1; else { out = m_; break; } } } while (0)
+     for (int w = 0; w + 1 < p->n && w < 32; w += 2) {
+@@ -350,7 +352,7 @@
+             if (s < 0) { none++; continue; }
+             uint64_t c = a >> DMSH_GMEM_HINT_SHIFT; uint32_t h = slot[c % DMSH_GMEM_MAP_ENTRIES];
+             int e = s + 1; if (e > maxe) maxe = e;
+-            if ((h & 8191) == (uint32_t)e && (h >> 13) == (uint32_t)c && (a >> 32) < 256) hint++;
++            if ((h & (DMSH_GMEM_MAP_ENTRIES - 1)) == (uint32_t)e && (h >> VKA_GMEM_INDEX_BITS) == (uint32_t)c && (a >> 32) < (1u << (DMSH_GMEM_HINT_SHIFT - VKA_GMEM_INDEX_BITS))) hint++;
+             else if (e <= 63) srch6++;
+             else lost++;
+         }
+@@ -596,7 +598,7 @@
+     size_t n = (size_t)DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY;
+     uint64_t gen = vka_mem_gen() + nvn_sparse_gen();   // both only grow, so the sum stands only while both do
+     if (g_drv_memo && g_gm.valid && g_gm.gen == gen) { *bi = (VkDescriptorBufferInfo){g_gm.s.buf, g_gm.s.off, n}; return 1; }
+-    // Across submissions too: the table is 256 KB and its rows a walk of every sparse pool's pages, and PRAGMATA has 26 submissions a frame. A table is written again only
++    // Across submissions too: the table is 512 KiB and its rows a walk of every sparse pool's pages, and PRAGMATA has 26 submissions a frame. A table is written again only
+     // once the last submission that read it is done; with none free, this submission gets a scratch one
+     static struct { vka_span s; uint64_t gen, fence; int count, made; } kept[4]; static int failed;
+     uint64_t fence = vka_rp_fence(), done = vka_done(); int at = -1;
+--- a/runtime/vulkan/vka_gmem.h
++++ b/runtime/vulkan/vka_gmem.h
+@@ -1,16 +1,16 @@
+ // Raw global memory's pool table (dmsh_abi.h DMSH_GMEM_MAP_*), the parts that need no device (vka_draw.c gmem_map, vka_mem.c vka_mem_sink; t_android_gmem):
+ // - the lookup hints: the translator's helper (GlobalToStorage.cs TryGenerateRawStorageOp) reads word 6 of entry (chunk & (entries - 1)) for the address's 2 MiB chunk
+-//   (DMSH_GMEM_HINT_SHIFT); a hint names the entry holding the whole chunk, tagged with the chunk (chunk << 13 | entry), 0 = none, so a missing or colliding one searches.
++//   (DMSH_GMEM_HINT_SHIFT); a hint names the entry holding the whole chunk, tagged with the chunk (chunk << index_bits | entry), 0 = none, so a missing or colliding one searches.
+ //   Entry 0's words 6 and 7 are the sink (spv_gmem.py gmem_sink, the device address where an access in no pool goes), so the chunks that map to entry 0
+-//   (c = 8192, 16384, ...) get no hint: written there, a hint overwrote the sink's low word;
+-// - the sink's address: 8 KiB aligned, so its low word, read as a hint for those chunks, names entry 0 (its low 13 bits are 0), which the helper takes as no hint
++//   (c = entries, 2 * entries, ...) get no hint: written there, a hint overwrote the sink's low word;
++// - the sink's address: aligned to the entry count, so its low word, read as a hint for those chunks, names entry 0, which the helper takes as no hint
+ #ifndef VKA_GMEM_H
+ #define VKA_GMEM_H
+ #include <stdint.h>
+ #include <string.h>
+ #include "gpu/dmsh_abi.h"
+ 
+-#define VKA_GMEM_INDEX_BITS 13   // log2 DMSH_GMEM_MAP_ENTRIES (GlobalToStorage.GmemMapLog2)
++#define VKA_GMEM_INDEX_BITS DMSH_GMEM_MAP_INDEX_BITS   // log2 DMSH_GMEM_MAP_ENTRIES (GlobalToStorage.GmemMapLog2)
+ #define VKA_GMEM_HINT_WORD 6
+ #define VKA_GMEM_SINK_ALIGN (1u << VKA_GMEM_INDEX_BITS)   // a sink address whose index bits are 0 is never a hint
+ 
+@@ -20,8 +20,8 @@
+ static inline uint32_t vka_gmem_hint_entry(uint64_t c) { return (uint32_t)(c & (DMSH_GMEM_MAP_ENTRIES - 1)); }
+ 
+ // The hints of a table whose entries 1..k hold the pools [lo, hi) by address (entry i + 1 = pool i): every 2 MiB chunk a pool holds whole, whose tag fits (chunks below
+-// 2^19, the helper's addrHigh < 256), at its entry unless that is entry 0. A later pool's chunk at the same entry replaces an earlier one's (the tag tells them apart)
+-// Every other entry's hint word is 0 first: an unused entry is all ones (start ~0), whose word 6 would read as entry 8191 tagged with chunk 2^19 - 1
++// 2^(32 - index_bits), the helper's addrHigh < 128), at its entry unless that is entry 0. A later pool's chunk at the same entry replaces an earlier one's (the tag tells them apart)
++// Every other entry's hint word is 0 first: an unused entry is all ones (start ~0), whose word 6 would read as the last entry tagged with the highest representable chunk
+ static inline void vka_gmem_hints(uint8_t *table, const uint64_t *lo, const uint64_t *hi, int k) {
+     for (uint32_t e = 1; e < DMSH_GMEM_MAP_ENTRIES; e++) memset(table + (size_t)e * DMSH_GMEM_MAP_ENTRY + VKA_GMEM_HINT_WORD * 4, 0, 4);
+     for (int i = 0; i < k && i + 1 < DMSH_GMEM_MAP_ENTRIES; i++) {
+--- a/runtime/vulkan/vka_mem.c
++++ b/runtime/vulkan/vka_mem.c
+@@ -751,7 +751,7 @@
+ 
+ // Raw global memory's sink (dmsh_abi.h DMSH_GMEM_MAP_*, entry 0's words 6 and 7; spv_gmem.py gmem_sink): the device address of a buffer of its own that the library's
+ // branchless helpers load from and store to when an address lies in no pool, so such an access touches no guest memory (the translator's helpers skipped it in a branch).
+-// The buffer is 16 KiB, the sink the 8 KiB-aligned address in it. Made once; 0 without buffer device addresses or when it could not be made (logged)
++// The buffer is twice VKA_GMEM_SINK_ALIGN, the sink aligned to VKA_GMEM_SINK_ALIGN inside it. Made once; 0 without buffer device addresses or when it could not be made (logged)
+ uint64_t vka_mem_sink(void) {
+     static uint64_t bda; static int tried;
+     if (tried || !V.bda) return bda;
+@@ -767,7 +767,7 @@
+     if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &mem)) { VRED("raw global memory sink: no memory"); vk.vkDestroyBuffer(V.dev, b, NULL); return 0; }
+     vk.vkBindBufferMemory(V.dev, b, mem, 0);
+     VkBufferDeviceAddressInfo bdi = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = b};
+-    bda = vka_gmem_sink_at(vk.vkGetBufferDeviceAddress(V.dev, &bdi));   // 8 KiB aligned inside the buffer: its low word never reads as a hint (vka_gmem.h)
++    bda = vka_gmem_sink_at(vk.vkGetBufferDeviceAddress(V.dev, &bdi));   // aligned inside the buffer: its low word never reads as a hint (vka_gmem.h)
+     return bda;   // (kept for the process's life)
+ }
+ 
+--- a/runtime/vulkan/vka_spv_rawgroup.c
++++ b/runtime/vulkan/vka_spv_rawgroup.c
+@@ -7,7 +7,7 @@
+ // calls F for the first address still open, which makes F keep that address's entry, and reads every other open address that entry holds. (8 a group: with 16 the
+ // values of a group no longer fit in Turnip's registers and spill; with 4 it waits a quarter more.)
+ //
+-// The first group of an invocation always fails its check, as nothing is kept yet, and F then searches the table in 13 steps, each waiting for the one before, wherever
++// The first group of an invocation always fails its check, as nothing is kept yet, and F then searches the table in 14 steps, each waiting for the one before, wherever
+ // the address has no hint: in the 2 MiB chunk a pool starts or ends in. So the loop first tries that chunk's hint and its neighbours', two reads deep, and when the entry one
+ // of them names holds the address (all bounds checked, the next entry's start too, as the search would stop there) F finds it kept (rg_seed).
+ //
+@@ -16,6 +16,7 @@
+ // it makes itself is one F would have made at that moment, and F's result does not depend on what it kept (that is what its cache is). A call moves up only past
+ // instructions that write no memory a raw load could read, and what its address needs moves with it only when it would give the same value there.
+ #include "vka_spvpatch_parts.h"
++#include "../gpu/dmsh_abi.h"
+ static uint32_t rg_root(const rl_mod *m, uint32_t p) { for (uint32_t op; (op = rl_op(m, p)) == OpAccessChain || op == OpInBoundsAccessChain || op == OpCopyObject;) p = rl_w(m, p, 3); return p; }
+ 
+ // Are F's six words an entry's start, end and delta, low word first? Its check and the address it makes are worked out for addresses around an entry's ends
+@@ -187,21 +188,21 @@
+     if (v) RGE(&s->f, RGI(3, OpStore), c, v); else { r = s->nb++; RGE(&s->f, RGI(4, OpLoad), s->u32, r, c); }
+     return r;
+ }
+-static void rg_seed(rg_t *s, const rg_fn *f, uint32_t plo, uint32_t phi) {   // F's kept entry := the one a hint names, when it holds the address (vka_gmem.h: chunk << 13 | entry in word 6)
++static void rg_seed(rg_t *s, const rg_fn *f, uint32_t plo, uint32_t phi) {   // F's kept entry := the one a hint names, when it holds the address (vka_gmem.h: chunk << index_bits | entry in word 6)
+     uint32_t lo = s->nb++, hi = s->nb++; const uint32_t U = s->u32;
+     if (f->pt[0] == U) lo = plo; else RGE(&s->f, RGI(4, OpBitcast), U, lo, plo);
+     if (f->pt[1] == U) hi = phi; else RGE(&s->f, RGI(4, OpBitcast), U, hi, phi);
+-    uint32_t c13 = rg_const(s, 13), c8191 = rg_const(s, 8191), c8 = rg_const(s, 8), zero = rg_const(s, 0), e = zero, k[6];
++    uint32_t index_bits = rg_const(s, DMSH_GMEM_MAP_INDEX_BITS), index_mask = rg_const(s, DMSH_GMEM_MAP_ENTRIES - 1), c8 = rg_const(s, 8), zero = rg_const(s, 0), e = zero, k[6];
+     uint32_t chunk = rg_op2(s, 197, U, rg_op2(s, PF_ShiftLeftLogical, U, hi, rg_const(s, 11)), rg_op2(s, PF_ShiftRightLogical, U, lo, rg_const(s, 21)));
+     static const uint32_t step[3] = {0xffffffff, 1, 0};   // (the last one that fits wins: its own chunk)
+     for (int j = 0; j < 3; j++) {
+-        uint32_t c = j < 2 ? rg_op2(s, OpIAdd, U, chunk, rg_const(s, step[j])) : chunk, h = rg_at(s, f, rg_op2(s, RL_IMul, U, rg_op2(s, RL_BitwiseAnd, U, c, c8191), c8), 6);
+-        uint32_t n = rg_op2(s, RL_BitwiseAnd, U, h, c8191), ok = rg_op2(s, RL_LogicalAnd, s->tbool, rg_op2(s, 171, s->tbool, n, zero), rg_op2(s, OpIEqual, s->tbool, rg_op2(s, PF_ShiftRightLogical, U, h, c13), c));
++        uint32_t c = j < 2 ? rg_op2(s, OpIAdd, U, chunk, rg_const(s, step[j])) : chunk, h = rg_at(s, f, rg_op2(s, RL_IMul, U, rg_op2(s, RL_BitwiseAnd, U, c, index_mask), c8), 6);
++        uint32_t n = rg_op2(s, RL_BitwiseAnd, U, h, index_mask), ok = rg_op2(s, RL_LogicalAnd, s->tbool, rg_op2(s, 171, s->tbool, n, zero), rg_op2(s, OpIEqual, s->tbool, rg_op2(s, PF_ShiftRightLogical, U, h, index_bits), c));
+         e = rg_sel(s, U, ok, n, e);
+     }
+-    uint32_t e8 = rg_op2(s, RL_IMul, U, e, c8), last = rg_op2(s, OpIEqual, s->tbool, e, c8191); for (uint32_t j = 0; j < 6; j++) k[j] = rg_at(s, f, e8, j);
++    uint32_t e8 = rg_op2(s, RL_IMul, U, e, c8), last = rg_op2(s, OpIEqual, s->tbool, e, index_mask); for (uint32_t j = 0; j < 6; j++) k[j] = rg_at(s, f, e8, j);
+     uint32_t n8 = rg_sel(s, U, last, e8, rg_op2(s, OpIAdd, U, e8, c8)), nlo = rg_at(s, f, n8, 0), nhi = rg_at(s, f, n8, 1);   // (after the last entry there is no next one: its end alone)
+-    uint32_t in = rg_op2(s, RL_LogicalAnd, s->tbool, rg_op2(s, 171, s->tbool, e, zero), rg_op2(s, RL_ULessThan, s->tbool, hi, rg_const(s, 256)));
++    uint32_t in = rg_op2(s, RL_LogicalAnd, s->tbool, rg_op2(s, 171, s->tbool, e, zero), rg_op2(s, RL_ULessThan, s->tbool, hi, rg_const(s, 1u << (DMSH_GMEM_HINT_SHIFT - DMSH_GMEM_MAP_INDEX_BITS))));
+     in = rg_op2(s, RL_LogicalAnd, s->tbool, in, rg_below(s, 178, k[0], k[1], lo, hi)); in = rg_op2(s, RL_LogicalAnd, s->tbool, in, rg_below(s, RL_ULessThan, lo, hi, k[2], k[3]));
+     in = rg_op2(s, RL_LogicalAnd, s->tbool, in, rg_op2(s, RL_LogicalOr, s->tbool, last, rg_below(s, RL_ULessThan, lo, hi, nlo, nhi)));
+     for (int j = 0; j < 6; j++) { uint32_t was = s->nb++; RGE(&s->f, RGI(4, OpLoad), U, was, f->kept[j]); RGE(&s->f, RGI(3, OpStore), f->kept[j], rg_sel(s, U, in, k[j], was)); }
+--- a/runtime/vulkan/vka_spv_rawpages.c
++++ b/runtime/vulkan/vka_spv_rawpages.c
+@@ -2,6 +2,7 @@
+ // with constant offsets from one address. Leave each load in its original block.
+ // See vka_spv_rawgroup.c for the cached load helper and the table.
+ #include "vka_spvpatch_parts.h"
++#include "../gpu/dmsh_abi.h"
+ enum { RP_MIN = 8, RP_ShiftRightLogical = 194, RP_ISub = 130, RP_ULessThanEqual = 178, RP_TypeFunction = 33 };
+ typedef struct { uint32_t lo, hi, off, pos, table[2]; } rp_site;
+ typedef struct { uint32_t v2, u64, page, lookup, read; size_t hot; } rp_helper;
+@@ -181,7 +182,7 @@
+         RGI(4, OpBranchConditional), more, loop, done, RGI(2, OpLabel), done);
+     rp_pair last = {rg_op2(s, OpIAdd, u, page.lo, mask), page.hi};
+     uint32_t left = rg_op2(s, RL_IMul, u, y, eight);
+-    uint32_t has = rg_op2(s, RL_ULessThan, b, y, rg_const(s,8191));
++    uint32_t has = rg_op2(s, RL_ULessThan, b, y, rg_const(s, DMSH_GMEM_MAP_ENTRIES - 1));
+     uint32_t right = rg_sel(s, u, has, rg_op2(s, OpIAdd, u, left, eight), zero);
+     rp_pair end = rp_at(s, f, left, 2), start = rp_at(s, f, right, 0);
+     uint32_t l = rg_sel(s, u, rp_le(s, end, page), zero, rp_end(s, end, last, page.lo));
+--- a/runtime/vulkan/vka_tbuf.c
++++ b/runtime/vulkan/vka_tbuf.c
+@@ -5,18 +5,21 @@
+ //     destroyed (vka_seg_gen); a view that goes is destroyed when the GPU is past the submission recorded then (vka_after)
+ //   - a sampled image: the translator reads a 1D fetch it cannot tell from a buffer read as 2D at (x & 0x3FFF, x >> 14) (third_party/ryujinx/README.md),
+ //     or as a 1D image. Vulkan cannot sample a buffer through an image descriptor, so the buffer is copied into an image of 16384-texel rows (or a 1D image) on
+-//     the GPU, from the same guest memory, outside the render pass and between full barriers: at its first use in a submission (the CPU may have
++//     the GPU, from the same guest memory (including disjoint physical runs of a sparse pool), outside the render pass and between full barriers: at its first use in a submission (the CPU may have
+ //     written it since the one before) and again after a GPU write into its memory was recorded since its last copy (vka_tbuf_wrote, from the texture code's write
+-//     tracking, vka_tex.c gw_add), so it reads what the work before it wrote
++//     tracking, vka_tex.c gw_add), so it reads what the work before it wrote. Unmapped holes read zero; a mapped page without placement is still an error.
+ // Unreal Engine 5 reads its per-object data in vertex shaders this way (Orbitals: the title screen's one plane read zeros and was never drawn, the background stayed black).
+ // Not done: a buffer texture bound as a storage image (its writes would have to go back to the memory); it reads and writes nothing (logged)
+ #include "vka.h"
++#include "gpu/nvn_sparse.h"
++#include "vka_tbuf_plan.h"
+ #include <pthread.h>
+ #include <stdatomic.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ uint64_t vka_frame(void);
++uint64_t vka_mem_gen(void);
+ void vka_mem_describe(uint64_t addr, char *out, size_t n);   // (vka_mem.c, diagnostics)
+ VkResult vka_imem_bind_kind(VkImage img, uint32_t type, const VkMemoryRequirements *mr, int kind, vka_imem *m);   // (vka_imgmem.c)
+ enum { ROW = 16384, NVIEW = 4096, NIMG = 4096, NBUCKET = 4096, IDLE = 300 };
+@@ -116,7 +119,7 @@
+ // not made. The ones not read for IDLE frames go at the sweep as a frame begins (vka_tbuf_frame), with or without a new one to make. Their
+ // memory is the shared image memory's (vka_imgmem.c), in the blocks of the images made from the game's storage, which an area change lets go together: 4,096
+ // allocations of their own beside the textures' would run into the device's maxMemoryAllocationCount
+-typedef struct { uint64_t addr, bytes, last, copied_sub; uint32_t elems, w, h; int format, is2d, laid, dirty, next; VkImage img; vka_imem m; VkImageView v; } timg;
++typedef struct { uint64_t addr, bytes, last, copied_sub; uint32_t elems, w, h; int format, is2d, laid, dirty, next; VkImage img; vka_imem m; VkImageView v; tb_plan plan; uint64_t map_gen, mem_gen; } timg;
+ static timg g_i[NIMG]; static _Atomic int g_ni;
+ static uint64_t g_ibytes;   // (g_mu held) the images' memory: the sum of img_mem
+ // What an image's memory holds: its run's 256-byte units in a shared block, or its own allocation (one that held another image before can be an eighth larger than asked)
+@@ -130,12 +133,15 @@
+ static void img_link(int i) { int *b = bucket(g_i[i].addr, g_i[i].elems, g_i[i].format, g_i[i].is2d); g_i[i].next = *b; *b = i + 1; g_ir[i].lo = g_i[i].addr; g_ir[i].hi = g_i[i].addr + g_i[i].bytes; }
+ static void img_unlink(int i) { int *b = bucket(g_i[i].addr, g_i[i].elems, g_i[i].format, g_i[i].is2d); while (*b && *b != i + 1) b = &g_i[*b - 1].next; if (*b) *b = g_i[i].next; }
+ void vka_tbuf_wrote(uint64_t addr, uint64_t n) {
+-    if (!atomic_load_explicit(&g_ni, memory_order_relaxed)) return;
+-    pthread_mutex_lock(&g_mu);
+-    for (int i = 0, k = g_ni; i < k; i++) if (addr < g_ir[i].hi && g_ir[i].lo < addr + n) g_i[i].dirty = 1;
++    if (!n || addr > UINT64_MAX - n || !atomic_load_explicit(&g_ni, memory_order_relaxed)) return;
++    pthread_mutex_lock(&g_mu);
++    for (int i = 0, k = g_ni; i < k; i++) if (!g_i[i].dirty &&
++        ((addr < g_ir[i].hi && g_ir[i].lo < addr + n) ||
++         (g_i[i].plan.mapped && tb_plan_overlaps(&g_i[i].plan, addr, n)))) g_i[i].dirty = 1;
+     pthread_mutex_unlock(&g_mu);
+ }
+ static void img_free(timg *x) {
++    tb_plan_free(&x->plan);
+     if (x->v) vk.vkDestroyImageView(V.dev, x->v, NULL);
+     if (x->img) vk.vkDestroyImage(V.dev, x->img, NULL);
+     vka_imem_free(&x->m);   // after the image (vka_after: the GPU is done with it)
+@@ -187,7 +193,7 @@
+ static timg *img_make(const tb_t *t, int is2d) {   // (g_mu held)
+     uint32_t w, h;
+     if (is2d) {
+-        w = t->elems < ROW ? t->elems : ROW; h = (t->elems + ROW - 1) / ROW;
++        w = t->elems < ROW ? t->elems : ROW; h = (uint32_t)(((uint64_t)t->elems + ROW - 1) / ROW);
+         if (w > V.props.limits.maxImageDimension2D || h > V.props.limits.maxImageDimension2D) { VRED_ONCE("buffer texture of %u elements read as 2D rows of %d: larger than the device's 2D images, not bound", t->elems, ROW); return NULL; }
+     } else {
+         w = t->elems; h = 1;
+@@ -199,7 +205,7 @@
+     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = t->f.vk != t->f.view ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0, .imageType = is2d ? VK_IMAGE_TYPE_2D : VK_IMAGE_TYPE_1D,
+                             .format = t->f.vk, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+-    timg x = {t->addr, t->bytes, 0, 0, t->elems, w, h, t->format, is2d, 0, 1, 0, VK_NULL_HANDLE, {0}, VK_NULL_HANDLE};
++    timg x = {.addr = t->addr, .bytes = t->bytes, .elems = t->elems, .w = w, .h = h, .format = t->format, .is2d = is2d, .dirty = 1};
+     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &x.img);
+     if (!r) {
+         VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, x.img, &mr);
+@@ -228,15 +234,30 @@
+ int vka_tbuf_recopy(void) { return VKA_ENV("DM_VK_TBUF_RECOPY", 0) != 0; }
+ static int g_force;   // (the replay thread: a refresh from a dispatch under DM_VK_TBUF_RECOPY)
+ void vka_tbuf_refresh_force(int id, uint8_t dim, VkCommandBuffer cb) { g_force = 1; vka_tbuf_refresh(id, dim, cb); g_force = 0; }
++// A negative result must never leave a stale sampled image bound. In particular,
++// MapVirtual can change the backing while a submission is still being recorded.
++static int tbuf_stale(const timg *x) {
++    return x->plan.mapped && (x->map_gen != nvn_sparse_gen() || x->mem_gen != vka_mem_gen());
++}
+ int vka_tbuf_pending(int id, uint8_t dim) {
+     tb_t t; int is2d;
+     if (!vka_tex_id_is_buffer(id) || !tbuf_mode() || !tb_of(id, &t)) return 0;
+-    VkBuffer b; VkDeviceSize o; uint64_t at; vka_buffer_run(t.addr, t.bytes, &b, &o, &at);   // (deferred updates hold the pages' own addresses)
+-    if (vka_ub_overlaps(at, t.bytes)) return 1;  // make_images checks again after the deferred copies reach the command buffer
+-    if (!shape(dim, &is2d)) return 0;
++    if (vka_ub_overlaps(t.addr, t.bytes)) return 1;
++    if (!shape(dim, &is2d)) {
++        // A native VkBufferView does not need an image copy, but a deferred
++        // update of its placed storage still needs the render pass ended.
++        VkBuffer b; VkDeviceSize o; uint64_t at;
++        uint64_t n = vka_buffer_run(t.addr, t.bytes, &b, &o, &at);
++        return n && vka_ub_overlaps(at, n);
++    }
+     pthread_mutex_lock(&g_mu);
+     const timg *x = img_find(&t, is2d);
+-    int p = !x || x->copied_sub != vka_rp_sub() || x->dirty;
++    int p = !x || !x->copied_sub || x->copied_sub != vka_rp_sub() || x->dirty || tbuf_stale(x);
++    if (!p && x->plan.mapped) {
++        const tb_piece *pieces = tb_pieces(&x->plan);
++        for (size_t i = 0; i < x->plan.count && !p; i++)
++            p = vka_ub_overlaps(pieces[i].phys, pieces[i].bytes);
++    }
+     pthread_mutex_unlock(&g_mu);
+     return p;
+ }
+@@ -246,36 +267,56 @@
+     if (!shape(dim, &is2d)) { VRED_ONCE("buffer texture ID %d read as an image of shape %#x (not 1D or 2D): not bound", id, dim); return; }
+     pthread_mutex_lock(&g_mu);
+     img_fit(0, 0, vka_frame());   // (a limit lowered live)
+-    timg *x = img_find(&t, is2d); if (!x) x = img_make(&t, is2d);
++    timg *x = img_find(&t, is2d);
+     uint64_t fr = vka_frame();
+-    if (!x || (x->copied_sub == vka_rp_sub() && !x->dirty && !g_force)) { pthread_mutex_unlock(&g_mu); return; }
+-    uint64_t n = is2d ? t.elems : x->w, bytes = n * t.f.bpb;
+-    VkBuffer buf = VK_NULL_HANDLE; VkDeviceSize off = 0;
+-    if (vka_buffer_run(t.addr, bytes, &buf, &off, NULL) < bytes) { pthread_mutex_unlock(&g_mu); not_placed(&t, "sampled image"); return; }
+-    if (off % t.f.bpb) {
+-        pthread_mutex_unlock(&g_mu); static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8)
+-            VRED("buffer texture ID %d at %#llx: offset %#llx in its segment is not a multiple of its texel size (%u): not copied into its image", id, (unsigned long long)t.addr, (unsigned long long)off, t.f.bpb);
++    if (x && x->copied_sub && x->copied_sub == vka_rp_sub() && !x->dirty && !tbuf_stale(x) && !g_force) { pthread_mutex_unlock(&g_mu); return; }
++    uint64_t n = is2d ? t.elems : t.elems < V.props.limits.maxImageDimension1D ? t.elems : V.props.limits.maxImageDimension1D;
++    uint64_t bytes = n * t.f.bpb, pages = nvn_sparse_gen(), segments = vka_mem_gen();
++    tb_plan plan = {0};
++    int ok = tb_plan_make(&plan, t.addr, bytes, t.f.bpb);
++    if (ok != 1 || pages != nvn_sparse_gen() || segments != vka_mem_gen()) {
++        if (x) { x->copied_sub = 0; x->dirty = 1; }
++        tb_plan_free(&plan);
++        pthread_mutex_unlock(&g_mu);
++        if (ok == -1) VRED_ONCE("buffer texture ID %d: a sparse/placed run splits a texel or its offset is misaligned (%u-byte texels), not copied", id, t.f.bpb);
++        else if (!ok) not_placed(&t, "sampled image");
+         return;
+     }
+-    vka_barrier(cb);   // the work recorded before (stores into the memory) before the copy reads it
++    if (!x) x = img_make(&t, is2d);
++    if (!x) { tb_plan_free(&plan); pthread_mutex_unlock(&g_mu); return; }
++    if (pages != nvn_sparse_gen() || segments != vka_mem_gen()) {
++        x->copied_sub = 0; x->dirty = 1;
++        tb_plan_free(&plan); pthread_mutex_unlock(&g_mu); return;
++    }
++    vka_barrier(cb);   // earlier GPU stores before any of the copies
++    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+     if (!x->laid) {
+         VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                   .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = x->img,
+-                                  .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
++                                  .subresourceRange = range};
+         vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+         x->laid = 1;
+     }
+-    VkBufferImageCopy rg[2]; uint32_t nr = 0;
+-    if (is2d) {
+-        uint32_t full = t.elems / ROW, rem = t.elems % ROW;
+-        if (full) rg[nr++] = (VkBufferImageCopy){off, ROW, full, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ROW, full, 1}};
+-        if (rem) rg[nr++] = (VkBufferImageCopy){off + (VkDeviceSize)full * ROW * t.f.bpb, rem, 1, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)full, 0}, {rem, 1, 1}};
+-    } else rg[nr++] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {x->w, 1, 1}};
+-    vk.vkCmdCopyBufferToImage(cb, buf, x->img, VK_IMAGE_LAYOUT_GENERAL, nr, rg);
+-    vka_barrier(cb);   // the copy before the reads
++    if (plan.holes) {
++        // Previously mapped pages can be gone now; clear the holes on every
++        // refresh, then overwrite the mapped runs. No CPU read or 40 MiB staging buffer.
++        VkClearColorValue zero = {{0}};
++        vk.vkCmdClearColorImage(cb, x->img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
++        if (plan.count) vka_barrier(cb);  // clear writes before the overlapping image copies
++    }
++    const tb_piece *pieces = tb_pieces(&plan);
++    for (size_t i = 0; i < plan.count; i++) {
++        VkBufferImageCopy rg[3];
++        uint32_t nr = tb_copy_regions(&pieces[i], t.f.bpb, x->w, rg);
++        vk.vkCmdCopyBufferToImage(cb, pieces[i].buf, x->img, VK_IMAGE_LAYOUT_GENERAL, nr, rg);
++    }
++    vka_barrier(cb);   // the clear and copies before the reads
++    tb_plan_free(&x->plan); x->plan = plan; x->map_gen = pages; x->mem_gen = segments;
+     x->copied_sub = vka_rp_sub(); x->dirty = 0; x->last = fr;
+     static int noted; if (!noted++) VLOGQ(tex, "buffer textures: read as %s images, copied from guest memory on the GPU at their first use in a submission and after GPU writes (first: texture ID %d, %u elements, VkFormat %d)",
+                                          is2d ? "2D (16384-texel rows)" : "1D", id, t.elems, t.f.vk);
++    static int sparse_noted;
++    if (plan.mapped && !sparse_noted++) VLOGQ(tex, "buffer texture ID %d: sampled sparse/split range, %zu mapped pieces and %llu hole bytes, copied in logical order", id, plan.count, (unsigned long long)plan.holes);
+     pthread_mutex_unlock(&g_mu);
+ }
+ VkImageView vka_tbuf_image_view_format(int id, uint8_t dim, VkFormat *fmt) {
+@@ -284,7 +325,7 @@
+     if (!shape(dim, &is2d) || !tb_of(id, &t)) return VK_NULL_HANDLE;
+     pthread_mutex_lock(&g_mu);
+     timg *x = img_find(&t, is2d); VkImageView v = VK_NULL_HANDLE;
+-    if (x && x->copied_sub) { x->last = vka_frame(); v = x->v; if (fmt) *fmt = t.f.view; }
++    if (x && x->copied_sub && !tbuf_stale(x)) { x->last = vka_frame(); v = x->v; if (fmt) *fmt = t.f.view; }
+     pthread_mutex_unlock(&g_mu);
+     return v;
+ }
+--- /dev/null
++++ b/runtime/vulkan/vka_tbuf_plan.h
+@@ -0,0 +1,91 @@
++// Sampled buffer textures: map the declared byte range to placed Vulkan buffers,
++// preserving its logical offsets (including holes). No GPU commands until the
++// whole range is validated. The ordinary one-run case needs no heap allocation.
++#pragma once
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++typedef struct {
++    VkBuffer buf;
++    VkDeviceSize off;
++    uint64_t at, phys, bytes;
++} tb_piece;
++typedef struct {
++    tb_piece first, *many;
++    size_t count, cap;
++    uint64_t holes;
++    int mapped; // sparse alias (even if one contiguous run) or a split range
++} tb_plan;
++
++static inline const tb_piece *tb_pieces(const tb_plan *p) { return p->many ? p->many : &p->first; }
++static inline void tb_plan_free(tb_plan *p) { free(p->many); *p = (tb_plan){0}; }
++static inline int tb_plan_add(tb_plan *p, tb_piece x) {
++    if (!p->count) p->first = x;
++    else {
++        if (p->count == 1) {
++            p->many = malloc(8 * sizeof *p->many);
++            if (!p->many) return 0;
++            p->many[0] = p->first; p->cap = 8;
++        } else if (p->count == p->cap) {
++            if (p->cap > SIZE_MAX / 2 / sizeof *p->many) return 0;
++            tb_piece *v = realloc(p->many, 2 * p->cap * sizeof *v);
++            if (!v) return 0;
++            p->many = v; p->cap *= 2;
++        }
++        p->many[p->count] = x;
++    }
++    p->count++;
++    return 1;
++}
++
++// 1 = copy plan ready, 0 = unknown/unplaced address or allocation failure,
++// -1 = a piece splits a texel or its buffer offset is not texel-aligned.
++// Genuine sparse holes are zeroed, not treated as missing placed memory.
++static inline int tb_plan_make(tb_plan *p, uint64_t addr, uint64_t bytes, uint32_t bpb) {
++    if (!bytes || !bpb || bytes % bpb || addr > UINT64_MAX - bytes) return 0;
++    for (uint64_t at = 0; at < bytes;) {
++        tb_piece x = {.at = at};
++        uint64_t n = vka_buffer_run(addr + at, bytes - at, &x.buf, &x.off, &x.phys);
++        if (!n) {
++            n = nvn_sparse_hole_run(addr + at, bytes - at);
++            if (!n) return 0;
++            p->holes += n; p->mapped = 1;
++        } else {
++            if (x.off % bpb || x.phys > UINT64_MAX - n) return -1;
++            x.bytes = n;
++            if (!tb_plan_add(p, x)) return 0;
++            if (x.phys != addr + at || p->count > 1) p->mapped = 1;
++        }
++        if (n > bytes - at || n % bpb || at % bpb) return -1;
++        at += n;
++    }
++    return 1;
++}
++
++static inline int tb_plan_overlaps(const tb_plan *p, uint64_t addr, uint64_t n) {
++    if (!n || addr > UINT64_MAX - n) return 0;
++    const tb_piece *x = tb_pieces(p);
++    for (size_t i = 0; i < p->count; i++)
++        if (addr < x[i].phys + x[i].bytes && x[i].phys < addr + n) return 1;
++    return 0;
++}
++
++// Each contiguous byte run becomes at most three tightly packed image regions:
++// a partial first row, whole middle rows, and a partial last row. The caller
++// passes the actual image width, also for a 1D image.
++static inline uint32_t tb_copy_regions(const tb_piece *p, uint32_t bpb, uint32_t width, VkBufferImageCopy rg[3]) {
++    uint64_t at = p->at / bpb, left = p->bytes / bpb;
++    VkDeviceSize off = p->off;
++    uint32_t nr = 0;
++    while (left) {
++        uint32_t x = (uint32_t)(at % width), y = (uint32_t)(at / width), w, h;
++        if (!x && left >= width) { w = width; h = (uint32_t)(left / width); }
++        else { w = left < width - x ? (uint32_t)left : width - x; h = 1; }
++        rg[nr++] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++                                     {(int32_t)x, (int32_t)y, 0}, {w, h, 1}};
++        uint64_t used = (uint64_t)w * h;
++        at += used; left -= used; off += used * bpb;
++    }
++    return nr;
++}
+--- a/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -1016,7 +1016,7 @@
+         // slot, which no constant buffer of the game has (dmsh_build.py turns it into DMSH_KIND_GMEM_MAP). 1 << GmemMapLog2 entries of GmemMapEntryWords words each,
+         // {start lo, start hi, end lo, end hi, delta lo, delta hi, hint, 0}, sorted by start; entry 0 is empty (start 0, end 0) and unused entries start at ~0
+         public const int GmemMapCbSlot = 0xff;
+-        private const int GmemMapLog2 = 13;
++        private const int GmemMapLog2 = 14; // DMSH_GMEM_MAP_INDEX_BITS
+         private const int GmemMapEntryWords = 8;
+         private const int GmemHintShift = 21;
+ 
+--- a/titles/README.md
++++ b/titles/README.md
+@@ -272,6 +272,7 @@
+ | `shader_key_skip` | `<offset>+<length>` identifies control bytes to zero when computing keys in `shader_key.py` and `hle_nvn.c`. |
+ | `recommend <match> <setting>=<value> …` | Android, read by the launcher: the recommended settings per phone, rows in order, a later matching row winning. Only for a fact measured and written down in the game's note or `docs/reference`, cited in a comment above the row. [Recommended settings](#recommended-settings). Fire Emblem Fortune's Weave (`04007EF01F8AE000`) |
+ | `shader_groups`, `shader_note` | `shader_split.py` source groups and the map header note (Engage: `engine` for `data.unity3d` and `Resources/`, `assets` for the Addressables bundles) |
++| `shader_ue_frequency` | `ue4_mesh` selects UE4 NVN2 mesh/amplification-before-hull/domain archive numbering; otherwise the existing UE5 numbering is used. |
+ 
+ ### Recommended settings
+ 
